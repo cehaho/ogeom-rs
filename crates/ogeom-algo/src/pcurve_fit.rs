@@ -79,6 +79,12 @@ pub(crate) fn chart_of(surface: &SurfaceGeometry, p: Point) -> Option<ogeom_math
 /// of the row and follow it, up to a hundredth of a millimetre off, while
 /// the curve stays on the patch. The grid is asked then too, and the
 /// nearer landing taken.
+///
+/// The gate before that is widened the same way: a file whose edges all
+/// sit a little off their patch (quantised exports carry a hundredth of a
+/// millimetre or more) would fail the fixed bar at every sample and pay
+/// two grid searches for each. A landing within twice its seed's offset
+/// is that same slop and is believed.
 fn land(
     surface: &SurfaceGeometry,
     p: Point,
@@ -105,11 +111,13 @@ fn land(
         }
         return Ok((uv, off));
     }
+    let seed_off = seed.map_or(0.0, |(_, off)| off);
     let near = seed.and_then(|(luv, _)| {
         crate::measure::project_on_surface_from(surface, p, (luv.x, luv.y), tol).ok()
     });
-    if let Some(close) = near.filter(|f| f.distance <= tol.confusion() * 1e5) {
-        let seed_off = seed.map_or(0.0, |(_, off)| off);
+    if let Some(close) =
+        near.filter(|f| f.distance <= (tol.confusion() * 1e5).max(2.0 * seed_off))
+    {
         let seeded = (
             ogeom_math::Point2::new(close.parameters.0, close.parameters.1),
             close.distance,
