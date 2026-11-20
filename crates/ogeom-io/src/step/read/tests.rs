@@ -102,6 +102,42 @@ fn an_edges_window_is_taken_between_its_vertices_feet() {
     assert!(window_between_feet(&spline, off, at(0.7), T).is_none());
 }
 
+/// On a fitted loop, its ends one point, an edge from that point to a
+/// vertex a quarter along takes the quarter from the start, and one
+/// from a vertex three quarters along back to that point the quarter
+/// to the end, whichever foot the projection finds there. Read as the
+/// window run back from the end, the first was refused and the edge
+/// held to the whole loop: a face bounded by it wound its chart twice
+/// over (a ring's drilled hole).
+#[test]
+fn an_edge_from_a_loops_closing_point_takes_the_window_from_its_start() {
+    let spline: Curve = BSplineCurve::new(
+        KnotVector::clamped_uniform(3, 8).unwrap(),
+        vec![
+            Point::new(1.0, 0.0, 0.0),
+            Point::new(1.0, 0.8, 0.1),
+            Point::new(0.2, 1.2, 0.0),
+            Point::new(-0.9, 0.7, -0.1),
+            Point::new(-1.0, -0.6, 0.0),
+            Point::new(-0.1, -1.1, 0.1),
+            Point::new(1.0, -0.8, 0.0),
+            Point::new(1.0, 0.0, 0.0),
+        ],
+        T,
+    )
+    .unwrap()
+    .into();
+    let at = |t: f64| spline.point_at(t, T).unwrap();
+    let (a, b) = window_between_feet(&spline, at(0.0), at(0.25), T).unwrap();
+    assert!(a.abs() < 1e-9 && (b - 0.25).abs() < 1e-7, "{a} .. {b}");
+    let (a, b) = window_between_feet(&spline, at(1.0), at(0.25), T).unwrap();
+    assert!(a.abs() < 1e-9 && (b - 0.25).abs() < 1e-7, "{a} .. {b}");
+    let (a, b) = window_between_feet(&spline, at(0.75), at(0.0), T).unwrap();
+    assert!((a - 0.75).abs() < 1e-7 && (b - 1.0).abs() < 1e-9, "{a} .. {b}");
+    // The whole loop is still no window.
+    assert!(window_between_feet(&spline, at(0.0), at(1.0), T).is_none());
+}
+
 /// A parallel of a cone read as a circle a few tenths of a micron wider
 /// than the cone there, its range running past one turn: the exact
 /// pcurve is stated over the whole range, and the gap it stands off
