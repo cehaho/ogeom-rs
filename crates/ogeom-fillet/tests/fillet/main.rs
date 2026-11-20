@@ -62,6 +62,7 @@ mod hold_edge_on_drum;
 mod hold_edge_seats;
 mod hold_edge_shallow_pocket;
 mod hold_edge_turning;
+mod inherited_problems;
 mod kink_chain;
 mod largest;
 mod largest_chamfer_all;
