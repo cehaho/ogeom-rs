@@ -50,107 +50,119 @@ impl<'a> Reader<'a> {
         } else {
             (p2, p1, true)
         };
-        let (range, closed) = match (
-            self.parameter_of(&curve, start),
-            self.parameter_of(&curve, end),
-        ) {
-            (Some(a), Some(b)) => {
-                let period = if curve.is_periodic() {
-                    let (lo, hi) = curve.domain();
-                    hi - lo
-                } else {
-                    0.0
-                };
-                if v1 == v2 {
-                    ((a, a + if period > 0.0 { period } else { 0.0 }), true)
-                } else if period > 0.0 && b <= a + self.tol.parametric() {
-                    ((a, b + period), false)
-                } else if b < a - self.tol.parametric() {
-                    // The vertices stand at descending parameters on an
-                    // open curve whatever the sense flag says: a
-                    // mesh-to-STEP converter writes every edge forward and
-                    // lets the line run the other way. The edge is built
-                    // along the curve's own parameter and runs against it.
-                    flipped = !flipped;
-                    self.report.warnings.push(format!(
-                        "#{id}: the edge's vertices run against its curve's \
-                         parameter despite its sense flag; the edge was reversed"
-                    ));
-                    self.tally("edge-against-curve", a - b, id);
-                    ((b, a), false)
-                } else {
-                    ((a, b), false)
+        // An edge closing on one vertex over a curve that does not close (a
+        // sliver shorter than its vertex's tolerance, its two ends merged
+        // into one) runs the window its pcurves state, not the whole curve.
+        let sliver = if v1 == v2 {
+            self.sliver_window(id, &curve, start)?
+        } else {
+            None
+        };
+        let (range, closed) = if let Some(window) = sliver {
+            (window, false)
+        } else {
+            match (
+                self.parameter_of(&curve, start),
+                self.parameter_of(&curve, end),
+            ) {
+                (Some(a), Some(b)) => {
+                    let period = if curve.is_periodic() {
+                        let (lo, hi) = curve.domain();
+                        hi - lo
+                    } else {
+                        0.0
+                    };
+                    if v1 == v2 {
+                        ((a, a + if period > 0.0 { period } else { 0.0 }), true)
+                    } else if period > 0.0 && b <= a + self.tol.parametric() {
+                        ((a, b + period), false)
+                    } else if b < a - self.tol.parametric() {
+                        // The vertices stand at descending parameters on an
+                        // open curve whatever the sense flag says: a
+                        // mesh-to-STEP converter writes every edge forward and
+                        // lets the line run the other way. The edge is built
+                        // along the curve's own parameter and runs against it.
+                        flipped = !flipped;
+                        self.report.warnings.push(format!(
+                            "#{id}: the edge's vertices run against its curve's \
+                             parameter despite its sense flag; the edge was reversed"
+                        ));
+                        self.tally("edge-against-curve", a - b, id);
+                        ((b, a), false)
+                    } else {
+                        ((a, b), false)
+                    }
                 }
-            }
-            _ => {
-                // No closed-form inversion: take the curve's own domain and
-                // hold the endpoints to it.
-                //
-                // A closed edge whose one vertex sits on the curve but away
-                // from its seam (a fitted loop written with its start
-                // wherever the fit began, the vertex millimetres along it)
-                // would otherwise be held to a seam the vertex misses by
-                // that much, and the vertex's tolerance widened to say so.
-                // The seam is moved to the vertex instead: the same curve,
-                // begun where the edge does.
-                if v1 == v2
-                    && let Curve::BSpline(spline) = &curve
-                {
-                    let (lo, hi) = curve.domain();
-                    let gap = curve.point_at(lo, self.tol)?.distance(start);
-                    if gap > self.tol.confusion() * 10.0 {
-                        let samples = (spline.control_points().len() * 8).max(64);
-                        if let Ok(found) = project_on_curve(&curve, start, samples, self.tol)
-                            && found.distance <= self.tol.confusion() * 1e4
-                            && found.parameter > lo + self.tol.parametric()
-                            && found.parameter < hi - self.tol.parametric()
-                            && let Ok(moved) = spline.reseamed_at(found.parameter, self.tol)
-                        {
-                            curve = Curve::BSpline(moved);
-                            self.report.warnings.push(format!(
-                                "#{id}: a closed edge's vertex sits {gap:.2e} along its \
-                                 curve from the seam; the seam was moved to the vertex"
-                            ));
-                            self.tally("reseamed", gap, id);
+                _ => {
+                    // No closed-form inversion: take the curve's own domain and
+                    // hold the endpoints to it.
+                    //
+                    // A closed edge whose one vertex sits on the curve but away
+                    // from its seam (a fitted loop written with its start
+                    // wherever the fit began, the vertex millimetres along it)
+                    // would otherwise be held to a seam the vertex misses by
+                    // that much, and the vertex's tolerance widened to say so.
+                    // The seam is moved to the vertex instead: the same curve,
+                    // begun where the edge does.
+                    if v1 == v2
+                        && let Curve::BSpline(spline) = &curve
+                    {
+                        let (lo, hi) = curve.domain();
+                        let gap = curve.point_at(lo, self.tol)?.distance(start);
+                        if gap > self.tol.confusion() * 10.0 {
+                            let samples = (spline.control_points().len() * 8).max(64);
+                            if let Ok(found) = project_on_curve(&curve, start, samples, self.tol)
+                                && found.distance <= self.tol.confusion() * 1e4
+                                && found.parameter > lo + self.tol.parametric()
+                                && found.parameter < hi - self.tol.parametric()
+                                && let Ok(moved) = spline.reseamed_at(found.parameter, self.tol)
+                            {
+                                curve = Curve::BSpline(moved);
+                                self.report.warnings.push(format!(
+                                    "#{id}: a closed edge's vertex sits {gap:.2e} along its \
+                                     curve from the seam; the seam was moved to the vertex"
+                                ));
+                                self.tally("reseamed", gap, id);
+                            }
                         }
                     }
-                }
-                let (lo, hi) = curve.domain();
-                let head = curve.point_at(lo, self.tol)?;
-                let tail = curve.point_at(hi, self.tol)?;
-                let (head_miss, tail_miss) = (head.distance(start), tail.distance(end));
-                if head_miss > self.tol.confusion() * 10.0
-                    || tail_miss > self.tol.confusion() * 10.0
-                {
-                    // An open edge whose vertices stand *on* the curve but
-                    // short of its ends (a file that writes the whole
-                    // spline and lets the vertices say where the edge
-                    // stops, millimetres in) takes the window between the
-                    // vertices' own feet. Held to the whole curve, the edge
-                    // overshoots its neighbours and the face it bounds draws
-                    // as nothing at all.
-                    let window = if v1 == v2 {
-                        None
+                    let (lo, hi) = curve.domain();
+                    let head = curve.point_at(lo, self.tol)?;
+                    let tail = curve.point_at(hi, self.tol)?;
+                    let (head_miss, tail_miss) = (head.distance(start), tail.distance(end));
+                    if head_miss > self.tol.confusion() * 10.0
+                        || tail_miss > self.tol.confusion() * 10.0
+                    {
+                        // An open edge whose vertices stand *on* the curve but
+                        // short of its ends (a file that writes the whole
+                        // spline and lets the vertices say where the edge
+                        // stops, millimetres in) takes the window between the
+                        // vertices' own feet. Held to the whole curve, the edge
+                        // overshoots its neighbours and the face it bounds draws
+                        // as nothing at all.
+                        let window = if v1 == v2 {
+                            None
+                        } else {
+                            window_between_feet(&curve, start, end, self.tol)
+                        };
+                        if let Some(window) = window {
+                            self.report.warnings.push(format!(
+                                "#{id}: edge endpoints sit {head_miss:.2e} and {tail_miss:.2e} \
+                                 from its curve's ends; the window between the vertices' \
+                                 feet on the curve was taken"
+                            ));
+                            self.tally("vertex-window", head_miss.max(tail_miss), id);
+                            (window, false)
+                        } else {
+                            self.report.warnings.push(format!(
+                                "#{id}: edge endpoints sit {head_miss:.2e} and {tail_miss:.2e} \
+                                 from its curve's ends; the curve's own domain was taken"
+                            ));
+                            ((lo, hi), v1 == v2)
+                        }
                     } else {
-                        window_between_feet(&curve, start, end, self.tol)
-                    };
-                    if let Some(window) = window {
-                        self.report.warnings.push(format!(
-                            "#{id}: edge endpoints sit {head_miss:.2e} and {tail_miss:.2e} \
-                             from its curve's ends; the window between the vertices' \
-                             feet on the curve was taken"
-                        ));
-                        self.tally("vertex-window", head_miss.max(tail_miss), id);
-                        (window, false)
-                    } else {
-                        self.report.warnings.push(format!(
-                            "#{id}: edge endpoints sit {head_miss:.2e} and {tail_miss:.2e} \
-                             from its curve's ends; the curve's own domain was taken"
-                        ));
                         ((lo, hi), v1 == v2)
                     }
-                } else {
-                    ((lo, hi), v1 == v2)
                 }
             }
         };
@@ -1266,7 +1278,7 @@ impl<'a> Reader<'a> {
     }
 
     /// Count one occurrence of a warning kind toward the summary.
-    fn tally(&mut self, kind: &'static str, measured: f64, exemplar: u64) {
+    pub(super) fn tally(&mut self, kind: &'static str, measured: f64, exemplar: u64) {
         let entry = self.tallies.entry(kind).or_insert((0, 0.0, exemplar));
         entry.0 += 1;
         if measured > entry.1 {

@@ -887,6 +887,89 @@ impl<'a> Reader<'a> {
         crate::inversion::parameter_on(curve, p)
     }
 
+    /// The window of an edge closing on its one vertex at `at` over
+    /// `curve`, which does not close: the parameters its file pcurves all
+    /// cover (the edge stands on each surface only there), where that is
+    /// a window inside the curve's domain, short of it, and the curve
+    /// stands at the vertex at both its ends. A pcurve of a `SURFACE_CURVE`
+    /// runs on the curve's own parameter. A warning says so.
+    ///
+    /// # Errors
+    ///
+    /// As evaluating the curve.
+    pub(super) fn sliver_window(
+        &mut self,
+        edge_id: u64,
+        curve: &Curve,
+        at: Point,
+    ) -> OgeomResult<Option<(f64, f64)>> {
+        let (lo, hi) = curve.domain();
+        let near = self.tol.confusion() * 10.0;
+        if curve.point_at(lo, self.tol)?.distance(curve.point_at(hi, self.tol)?) <= near {
+            return Ok(None);
+        }
+        let Ok(args) = self.args(edge_id, "EDGE_CURVE") else {
+            return Ok(None);
+        };
+        let Ok(instance) = self.instance(ref_at(args, 3)) else {
+            return Ok(None);
+        };
+        let Some(dressed) = instance.part("SURFACE_CURVE") else {
+            return Ok(None);
+        };
+        let uses: Vec<u64> = dressed
+            .get(2)
+            .and_then(Arg::list)
+            .unwrap_or(&[])
+            .iter()
+            .filter_map(Arg::reference)
+            .collect();
+        let mut window: Option<(f64, f64)> = None;
+        for id in uses {
+            let Ok(pargs) = self.args(id, "PCURVE") else {
+                return Ok(None);
+            };
+            let Ok(dargs) = self.args(ref_at(pargs, 2), "DEFINITIONAL_REPRESENTATION") else {
+                return Ok(None);
+            };
+            let Some(item) = dargs
+                .get(1)
+                .and_then(Arg::list)
+                .and_then(|items| items.first())
+                .and_then(Arg::reference)
+            else {
+                return Ok(None);
+            };
+            let Ok(Some(pcurve)) = self.nested(|reader| reader.planar_curve(item)) else {
+                return Ok(None);
+            };
+            let (a, b) = pcurve.domain();
+            window = Some(window.map_or((a, b), |(wa, wb)| (wa.max(a), wb.min(b))));
+        }
+        let Some((a, b)) = window else {
+            return Ok(None);
+        };
+        let slack = self.tol.parametric().max((hi - lo) * 1e-9);
+        if a < lo - slack || b > hi + slack || b <= a || (a - lo <= slack && hi - b <= slack) {
+            return Ok(None);
+        }
+        let (a, b) = (a.max(lo), b.min(hi));
+        let reach = self.tol.confusion() * 1e4;
+        let (miss_a, miss_b) = (
+            curve.point_at(a, self.tol)?.distance(at),
+            curve.point_at(b, self.tol)?.distance(at),
+        );
+        if miss_a > reach || miss_b > reach {
+            return Ok(None);
+        }
+        self.report.warnings.push(format!(
+            "#{edge_id}: an edge closing on one vertex over an open curve; the window \
+             its pcurves state was taken, its ends {miss_a:.2e} and {miss_b:.2e} from the vertex"
+        ));
+        self.tally("sliver-window", miss_a.max(miss_b), edge_id);
+        Ok(Some((a, b)))
+    }
+
     /// The pcurves the file states for edge `edge_id` on surface entity
     /// `surface_id`: the `PCURVE`s of its `SURFACE_CURVE` or `SEAM_CURVE`
     /// drawn on that surface, as written. Nothing where the file states
