@@ -96,6 +96,7 @@ mod setback;
 mod signed_corner_beside_bevel;
 mod switch_over;
 mod tangent_chain;
+mod tangent_seam;
 mod tee_crease;
 mod two_cylinders;
 mod variable;
