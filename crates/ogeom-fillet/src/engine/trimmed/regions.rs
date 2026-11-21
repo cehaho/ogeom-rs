@@ -95,7 +95,8 @@ pub(super) fn resting_region(
             return Ok(None);
         };
         // Into the other face from the edge: on the left of the edge as
-        // that face walks it, about its outward normal.
+        // that face walks it in the solid (the way its loop reads, a
+        // reversed face's turned already), about its outward normal.
         let Some(&(_, w)) = curved.faces[g]
             .loops
             .iter()
@@ -104,11 +105,7 @@ pub(super) fn resting_region(
         else {
             return Ok(None);
         };
-        let walk = if w == curved.faces[g].reversed {
-            -tangent
-        } else {
-            tangent
-        };
+        let walk = if w { tangent } else { -tangent };
         let into = n_g.cross(walk);
         if n_left.dot(into) > 0.0 {
             convex = false;

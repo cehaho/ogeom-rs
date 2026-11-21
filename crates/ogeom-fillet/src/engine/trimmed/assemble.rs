@@ -1337,8 +1337,24 @@ pub(super) fn assemble_widened(
                     )
                 } else {
                     let (pa, pb) = (sharp_end[&(*e, vs)], sharp_end[&(*e, ve)]);
-                    let ta = param_on(&edge.curve, edge.range, pa, tol)?;
-                    let tb = param_on(&edge.curve, edge.range, pb, tol)?;
+                    // An edge closing on its one vertex, left there at both
+                    // ends, runs its own range: read again by projection,
+                    // both ends land on the one foot, and an open curve's
+                    // sliver (a file's edge shorter than its vertex, the
+                    // two merged) comes out a single point.
+                    let unmoved = |p: Point| p.distance(curved.points[&vs]) <= 0.0;
+                    let (ta, tb) = if edge.ends.0 == edge.ends.1 && unmoved(pa) && unmoved(pb) {
+                        if forward {
+                            edge.range
+                        } else {
+                            (edge.range.1, edge.range.0)
+                        }
+                    } else {
+                        (
+                            param_on(&edge.curve, edge.range, pa, tol)?,
+                            param_on(&edge.curve, edge.range, pb, tol)?,
+                        )
+                    };
                     (edge.curve.clone(), (pa, ta), (pb, tb), Key::Sharp(*e))
                 };
                 // Where the last piece stopped short of this one, a
