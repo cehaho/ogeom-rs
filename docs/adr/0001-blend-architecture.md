@@ -5790,9 +5790,29 @@ Two things differ from the concave case:
 - **The legs and the band's march.** A section cuts the band in a curve,
   so a section's legs on a curved wall or cap are fitted through the
   exact cut, where a straight leg will not do. A band whose crease ends
-  on a convex pipe's sections has its fitted guide held to a quarter of
-  the crease's length past each end. Run on farther, its ball rolled
-  over the band's continuation and the march stalled.
+  on a pipe's sections has its fitted guide held to a quarter of the
+  crease's length past each end. Run on farther, its ball rolled over
+  the band's continuation and the march stalled. That holds for a
+  concave pipe too: past the vertex its walls run on G1 (a pin standing
+  across the seam of a plate's top and its round), and the neighbour's
+  ball, carried on past the vertex, stalled the same way.
+
+**A fitted seam that closes where its crease does not.** A pin standing
+across the seam of a plate's top and its round meets the round in a
+fitted curve that closes on itself: the whole meeting of the two
+surfaces, of which the solid keeps an arc, the rest running under the
+plate's top. Read from the curve alone the seat looped, and the march
+was steered round the smooth refit of the whole turn, past any window
+it was held to. A fitted seam whose stored curve closes, on an edge
+that does not, with its crease ending at a vertex no edge of the two
+hosts carries on from, has the arc for its seat, as a conic arc that
+ends does: the stored curve carried eight radii (at most 0.45 of the
+complement) past each end, across its own join where the window
+crosses it, marched in the curve's own parameters and run out no
+further. The walk round the crease through the hosts' shared edges
+reads every edge's vertices in their stored order, as it reads their
+curves; read in a reversed occurrence's order, it set off from the far
+end of a saddle's arc and found no loop.
 
 **A crossing in the vertex's section.** A half cylinder lying on a plate,
 with its end arcs rounded, crosses 0.17 off its vertex on the end disc's

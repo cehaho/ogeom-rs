@@ -178,11 +178,13 @@ pub(crate) fn marched_bevel_with(
         edge_range,
         closed,
         loops,
+        carried,
         ..
     } = marched_seat(model, solid, edge, reach, tol)?;
     // An open seat runs out past the edge's ends, along the crease
-    // continued where it ends with the edge.
-    let (guide, guide_range) = if loops {
+    // continued where it ends with the edge; an arc of a fitted curve
+    // that closes where the crease does not already runs on along it.
+    let (guide, guide_range) = if loops || carried {
         (guide, guide_range)
     } else {
         crate::marched::run_out_guide(guide, guide_range, closed, [&first, &second], reach, tol)?

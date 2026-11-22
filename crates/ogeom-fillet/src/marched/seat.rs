@@ -25,6 +25,10 @@ pub(crate) struct MarchedSeat {
     /// The loop refitted smooth through its join, where the crease is a
     /// fitted seam whose ends meet at a corner.
     pub march_guide: Option<Curve>,
+    /// Whether the guide already runs on past the edge's ends along the
+    /// crease's own stored curve: an arc of a fitted curve that closes
+    /// where the crease does not, which no run-out continues further.
+    pub carried: bool,
 }
 
 /// Read the seat of a marched blend on `edge` of `solid`, reaching
@@ -247,6 +251,48 @@ pub(super) fn marched_seat_over(
             }
         }
     };
+    // A fitted seam's stored curve may close where the crease does not:
+    // the whole meeting of the two hosts' surfaces, of which the solid
+    // keeps an arc (a pin's foot on a round, the rest of the turn under
+    // the wall beside it). A crease that ends at one of the edge's own
+    // vertices, no edge of the two hosts carrying it on there, does not
+    // walk back to its start: as for a conic, its seat is the arc alone,
+    // marched on the stored curve unrolled some radii past both its ends,
+    // in its own parameters.
+    let arc = match &guide {
+        Curve::BSpline(spline)
+            if !closed
+                && !spline.is_periodic()
+                && span.is_none()
+                && !ends_apart(&guide, guide_range, tol)
+                && (crease_terminates_at(
+                    model,
+                    solid,
+                    edge,
+                    [&face_first, &face_second],
+                    stored_end(model, edge, false, tol)?,
+                    tol,
+                )? || crease_terminates_at(
+                    model,
+                    solid,
+                    edge,
+                    [&face_first, &face_second],
+                    stored_end(model, edge, true, tol)?,
+                    tol,
+                )?) =>
+        {
+            spline_arc_run_out(spline, edge_range, radius, tol)?
+        }
+        _ => None,
+    };
+    let carried = arc.is_some();
+    let (guide, guide_range) = match arc {
+        Some(spline) => {
+            let domain = spline.domain();
+            (Curve::BSpline(spline), domain)
+        }
+        None => (guide, guide_range),
+    };
     let (loops, march_guide) = closure_of(&guide, guide_range)?;
 
     // A seat the boolean split into arcs at its hosts' seams, on a solid
@@ -287,5 +333,6 @@ pub(super) fn marched_seat_over(
         closed,
         loops,
         march_guide,
+        carried,
     })
 }

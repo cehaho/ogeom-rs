@@ -124,7 +124,7 @@ pub(crate) use closed_band::{closed_band_wedge, fit_closed_band, owned_once};
 pub(crate) use continuation::continued_patch;
 use continuation::{
     arc_run_out, continued_curve, crease_continued, crease_loop, ends_apart,
-    loop_through_neighbours,
+    loop_through_neighbours, spline_arc_run_out,
 };
 pub(crate) use crease::{
     crease_convexity, crease_terminates_at, face_normal_near, face_normal_within,

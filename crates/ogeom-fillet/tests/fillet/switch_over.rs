@@ -1637,3 +1637,225 @@ fn a_rib_under_a_drum_s_top_rolls_in_one_request() {
         assert!((got - want).abs() <= 1e-9 * want, "{got} against {want}");
     }
 }
+
+/// A plate 20 × 20 × 6 whose top edge at x = 20 is rounded 6, so its top
+/// runs G1 from the plane onto the round along x = 14, and a pin of
+/// radius 1, 12 high, standing about (14.5, 10) across that seam. Its foot
+/// loop: the arc on the plane and the two fitted arcs on the round, which
+/// meet the pin's seam at (15.5, 10).
+fn pin_across_a_tangent_seam(m: &mut Model) -> (Shape, Vec<Shape>) {
+    let plate = ogeom_algo::make_box(
+        m,
+        frame_at(Point::new(0.0, 0.0, 0.0), Direction::Z),
+        (20.0, 20.0, 6.0),
+        T,
+    )
+    .unwrap()
+    .shape;
+    let rim = edge_near(m, &plate, Point::new(20.0, 10.0, 6.0));
+    let plate = BlendRequest::new()
+        .round([rim], 6.0)
+        .build(m, &plate, T)
+        .unwrap()
+        .shape;
+    let pin = ogeom_algo::make_cylinder(
+        m,
+        frame_at(Point::new(14.5, 10.0, 0.0), Direction::Z),
+        1.0,
+        12.0,
+        T,
+    )
+    .unwrap()
+    .shape;
+    let fused = ogeom_bool::fuse(m, &plate, &pin, T).unwrap().shape;
+    let s = only_solid(m, &fused);
+    let foot: Vec<Shape> = explore_unique(m, &s, ShapeType::Edge)
+        .unwrap()
+        .into_iter()
+        .filter(|e| {
+            let Some((c, (a, b))) = ogeom_algo::placed_edge_curve(m, e, T).unwrap() else {
+                return false;
+            };
+            (0..=8).all(|i| {
+                let p = c.point_at(a + (b - a) * f64::from(i) / 8.0, T).unwrap();
+                ((p.x - 14.5).hypot(p.y - 10.0) - 1.0).abs() < 1e-6 && p.z > 5.0 && p.z < 7.0
+            })
+        })
+        .collect();
+    assert_eq!(foot.len(), 3);
+    (s, foot)
+}
+
+/// The free-ball fill of the pin's foot rounded `r`, independent of the
+/// kernel. Plate and pin are convex, so the free centres are `F`, the
+/// outside of both grown by `r`, and a point outside the solid is filled
+/// where `F` stands farther than `r` from it. The nearest point of `F` is
+/// the point's foot on the grown plate's top (plane or round) where that
+/// clears the grown pin, its foot on the grown pin where that clears the
+/// grown plate, or the nearest point of the curve the two grown surfaces
+/// meet along. Each vertical line about the pin is filled from the plate
+/// up to one height, found by bisection, and the heights are integrated
+/// over the annulus: in the radius by Gauss-Legendre in `s`, `ρ = 1 +
+/// w s²`, which smooths the square root against the pin, and round it by
+/// the trapezoid rule.
+fn pin_foot_reference(r: f64, turns: u32, panels: u32) -> f64 {
+    const NODES: [(f64, f64); 6] = [
+        (-0.932_469_514_203_152, 0.171_324_492_379_170),
+        (-0.661_209_386_466_265, 0.360_761_573_048_139),
+        (-0.238_619_186_083_197, 0.467_913_934_572_691),
+        (0.238_619_186_083_197, 0.467_913_934_572_691),
+        (0.661_209_386_466_265, 0.360_761_573_048_139),
+        (0.932_469_514_203_152, 0.171_324_492_379_170),
+    ];
+    let (cx, cy, seam, big) = (14.5, 10.0, 14.0, 6.0);
+    let d_plate = |p: [f64; 3]| {
+        if p[0] <= seam {
+            p[2] - big
+        } else {
+            (p[0] - seam).hypot(p[2]) - big
+        }
+    };
+    let d_pin = |p: [f64; 3]| (p[0] - cx).hypot(p[1] - cy) - 1.0;
+    let top = |x: f64, grown: f64| {
+        if x <= seam {
+            grown
+        } else {
+            (grown * grown - (x - seam) * (x - seam)).max(0.0).sqrt()
+        }
+    };
+    let dist = |a: [f64; 3], b: [f64; 3]| ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt();
+    let gamma = |t: f64| {
+        let x = cx + (1.0 + r) * t.cos();
+        [x, cy + (1.0 + r) * t.sin(), top(x, big + r)]
+    };
+    let to_f = |p: [f64; 3]| -> f64 {
+        let mut best = f64::INFINITY;
+        let grown = big + r;
+        let on_top = if p[0] <= seam {
+            [p[0], p[1], grown]
+        } else {
+            let (dx, dz) = (p[0] - seam, p[2]);
+            let k = grown / dx.hypot(dz);
+            [seam + dx * k, p[1], dz * k]
+        };
+        if d_pin(on_top) >= r {
+            best = best.min(dist(p, on_top));
+        }
+        let (dx, dy) = (p[0] - cx, p[1] - cy);
+        let k = (1.0 + r) / dx.hypot(dy);
+        let on_pin = [cx + dx * k, cy + dy * k, p[2]];
+        if d_plate(on_pin) >= r {
+            best = best.min(dist(p, on_pin));
+        }
+        // The meeting curve: sampled, then refined by golden section.
+        let n = 256;
+        let (mut at, mut near) = (0.0, f64::INFINITY);
+        for i in 0..n {
+            let t = std::f64::consts::TAU * f64::from(i) / f64::from(n);
+            let d = dist(p, gamma(t));
+            if d < near {
+                (at, near) = (t, d);
+            }
+        }
+        let step = std::f64::consts::TAU / f64::from(n);
+        let (mut a, mut b) = (at - step, at + step);
+        let g = 0.5 * (5.0_f64.sqrt() - 1.0);
+        for _ in 0..60 {
+            let (c, d) = (b - g * (b - a), a + g * (b - a));
+            if dist(p, gamma(c)) < dist(p, gamma(d)) {
+                b = d;
+            } else {
+                a = c;
+            }
+        }
+        best.min(near.min(dist(p, gamma(0.5 * (a + b)))))
+    };
+    let filled = |p: [f64; 3]| d_plate(p) > 0.0 && d_pin(p) > 0.0 && to_f(p) > r;
+    let width = 1.5 * r;
+    let mut total = 0.0;
+    for k in 0..turns {
+        let theta = std::f64::consts::TAU * f64::from(k) / f64::from(turns);
+        let mut along = 0.0;
+        for j in 0..panels {
+            let (s0, s1) = (f64::from(j) / f64::from(panels), f64::from(j + 1) / f64::from(panels));
+            for (x, w) in NODES {
+                let s = 0.5 * (s0 + s1) + 0.5 * (s1 - s0) * x;
+                let rho = 1.0 + width * s * s;
+                let (px, py) = (cx + rho * theta.cos(), cy + rho * theta.sin());
+                let floor = top(px, big);
+                let at = |z: f64| [px, py, z];
+                if !filled(at(floor + 1e-12)) {
+                    continue;
+                }
+                let (mut lo, mut hi) = (floor + 1e-12, floor + 2.0 * r);
+                for _ in 0..60 {
+                    let mid = 0.5 * (lo + hi);
+                    if filled(at(mid)) {
+                        lo = mid;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                along += 0.5 * (s1 - s0) * w * (lo - floor) * rho * 2.0 * width * s;
+            }
+        }
+        total += along * std::f64::consts::TAU / f64::from(turns);
+    }
+    total
+}
+
+/// The pin's foot rounded 0.5, by [`pin_foot_reference`] at 2048 turns by
+/// 48 panels; 1024 by 24 agree within 3e-7.
+const PIN_FOOT_FILL: f64 = 0.317_496_26;
+
+#[test]
+#[ignore = "heavy: the reference at full resolution takes minutes"]
+fn the_reference_gives_the_pin_foot_fill_the_test_reads() {
+    let coarse = pin_foot_reference(0.5, 1024, 24);
+    let fine = pin_foot_reference(0.5, 2048, 48);
+    eprintln!("coarse {coarse:.9} fine {fine:.9}");
+    assert!((coarse - fine).abs() <= 1e-6 * fine);
+    assert!((fine - PIN_FOOT_FILL).abs() <= 1e-8, "{fine}");
+}
+
+/// A pin standing across the seam of a plate's top and its round, its
+/// foot rounded 0.5. The ball changes walls 0.274 off both seam
+/// vertices, over the round, so the arc on the plane is rounded as the
+/// pipe and the two fitted arcs on the round end on its sections. Each
+/// meets the round in a fitted curve that closes under the plate's top
+/// while its crease ends at a vertex: its seat is the arc, carried past
+/// its ends, and its ball is held just past its crease as beside a
+/// convex pipe. The fill is the free-ball reference's within 1e-5, sound,
+/// the same in either order, G1 across every join.
+#[test]
+fn a_pin_across_a_tangent_seam_rounds_its_foot_through_its_pipe() {
+    let mut m = Model::new();
+    let (s, foot) = pin_across_a_tangent_seam(&mut m);
+    let before = volume(&m, &s);
+    let mut first: Option<f64> = None;
+    for order in [foot.clone(), foot.iter().rev().cloned().collect()] {
+        let mut rounded = m.clone();
+        let built = BlendRequest::new()
+            .round(order.iter().cloned(), 0.5)
+            .build(&mut rounded, &s, T)
+            .unwrap();
+        let found = ogeom_algo::check(&rounded, &built.shape, T).unwrap();
+        assert!(found.is_valid(), "{:?}", found.problems);
+        let fill = volume(&rounded, &built.shape) - before;
+        let error = (fill - PIN_FOOT_FILL).abs() / PIN_FOOT_FILL;
+        eprintln!("fill {fill}, reference {PIN_FOOT_FILL}, relative error {error:.2e}");
+        assert!(error <= 1e-5, "fill {fill} against {PIN_FOOT_FILL}");
+        match first {
+            None => first = Some(fill),
+            Some(v) => assert!((fill - v).abs() <= 1e-9 * v, "{fill} against {v}"),
+        }
+        let made: Vec<Shape> = foot
+            .iter()
+            .flat_map(|e| built.history.generated(e).to_vec())
+            .collect();
+        assert!(!made.is_empty());
+        let turn = widest_turn(&rounded, &built.shape, &made);
+        eprintln!("widest turn across a join {turn:.2e} rad");
+        assert!(turn <= G1, "a crease of {turn} rad");
+    }
+}

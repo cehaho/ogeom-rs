@@ -48,6 +48,76 @@ fn a_crease_continuation_its_hosts_end_short_of_is_kept_whole() {
     }
 }
 
+/// A branch fused on a drum meets it in a saddle the boolean splits
+/// at the two walls' seams: each arc's crease walks back to its start
+/// through the others, whichever way the arc's occurrence runs. Read
+/// in the occurrence's order against the stored curve, a reversed arc
+/// set off from its far end and found no way round.
+#[test]
+#[allow(clippy::unwrap_used, reason = "test code")]
+fn a_reversed_arc_of_a_saddle_finds_its_loop() {
+    use ogeom_math::{Direction, Frame};
+    let tol = Tolerances::millimetres();
+    let mut model = Model::new();
+    let main = Frame::new(Point::new(-20.0, 0.0, 0.0), Direction::X, Direction::Y, tol)
+        .unwrap();
+    let drum = ogeom_algo::make_cylinder(&mut model, main, 10.0, 40.0, tol).unwrap();
+    let branch = ogeom_algo::make_cylinder(&mut model, Frame::WORLD, 5.0, 20.0, tol).unwrap();
+    let joined = ogeom_bool::fuse(&mut model, &drum.shape, &branch.shape, tol).unwrap();
+    let curved: Vec<Shape> = explore(&model, &joined.shape, Filter::OfType(ShapeType::Face))
+        .unwrap()
+        .into_iter()
+        .filter(|f| {
+            model
+                .node(f)
+                .and_then(|n| n.data().as_face())
+                .and_then(|d| model.geometry().surface(d.surface))
+                .is_some_and(|g| matches!(g, SurfaceGeometry::Cylinder(_)))
+        })
+        .collect();
+    let mut arcs = 0;
+    for (i, first) in curved.iter().enumerate() {
+        for second in &curved[i + 1..] {
+            let on_second = explore(&model, second, Filter::OfType(ShapeType::Edge)).unwrap();
+            for edge in explore(&model, first, Filter::OfType(ShapeType::Edge)).unwrap() {
+                if !on_second.iter().any(|e| e.node() == edge.node()) {
+                    continue;
+                }
+                let (guide, range) = edge_curve(&model, &edge, tol).unwrap();
+                if guide
+                    .point_at(range.0, tol)
+                    .unwrap()
+                    .distance(guide.point_at(range.1, tol).unwrap())
+                    <= tol.confusion()
+                {
+                    continue;
+                }
+                arcs += 1;
+                for occurrence in [
+                    edge.oriented(Orientation::Forward),
+                    edge.oriented(Orientation::Reversed),
+                ] {
+                    let found = crease_loop(
+                        &model,
+                        &occurrence,
+                        &guide,
+                        range,
+                        [first, second],
+                        tol,
+                    )
+                    .unwrap();
+                    assert!(
+                        found.is_some(),
+                        "the {:?} arc finds no loop",
+                        occurrence.orientation()
+                    );
+                }
+            }
+        }
+    }
+    assert!(arcs >= 2, "the saddle is split into {arcs} arcs");
+}
+
 /// A strip one long and a hundredth wide, closed on its first point,
 /// encloses its own area wherever it stands in its chart, up to 2e7
 /// from the chart's origin.

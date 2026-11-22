@@ -1569,8 +1569,13 @@ every join G1 within 1e-4 rad. An open marched band holds its fit to \
 the ball's normal at its stations within 5e-5 rad as well as in \
 distance, sampled more finely across and fitted tighter where it tilts. In \
 such a chain a plane against a drum along it is rounded by its exact \
-prism, and a band ending on a convex pipe's sections is marched only \
-just past its crease. Any other such chain is refused by name, naming \
+prism, and a band ending on a pipe's sections, convex or concave, is \
+marched only just past its crease; where its seam is fitted and its \
+stored curve closes while the crease ends at a vertex (a pin's foot \
+on a round, the rest of the turn under the plate's top), on the arc \
+of that curve carried some radii past the crease's ends: a pin across \
+the seam of a plate's top and its round has its foot rounded through \
+its pipe within 1e-4 of a free-ball reference. Any other such chain is refused by name, naming \
 the vertex (a rib's root short of one of its uprights)."""
 symbols = [
     "ogeom_fillet::BlendRequest",

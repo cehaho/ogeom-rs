@@ -10,6 +10,55 @@ type NextPiece = (Curve, (f64, f64), bool, ogeom_topo::TShapeId, Vector);
 /// the walk's way.
 type LoopPiece = (Curve, (f64, f64), bool);
 
+/// An open arc, over `range`, of a fitted curve that closes on itself,
+/// carried on past both ends along the curve itself as [`arc_run_out`]
+/// carries a conic's: by eight radii of length, or less where the two
+/// carried ends would come within a tenth of the arc's complement of each
+/// other. The curve is unrolled across its own join where the window
+/// crosses it, the arc keeping its parameters. `None` where the window
+/// runs the curve's whole turn.
+pub(super) fn spline_arc_run_out(
+    spline: &ogeom_geom::BSplineCurve,
+    range: (f64, f64),
+    radius: f64,
+    tol: Tolerances,
+) -> OgeomResult<Option<ogeom_geom::BSplineCurve>> {
+    let (lo, hi) = spline.domain();
+    let turn = hi - lo;
+    let gap = turn - (range.1 - range.0);
+    let eps = tol.parametric();
+    if gap <= eps * 4.0 || range.0 < lo - eps || range.1 > hi + eps {
+        return Ok(None);
+    }
+    let reach = |t: f64| -> OgeomResult<f64> {
+        let speed = spline.d1_at(t.clamp(lo, hi), tol)?.magnitude();
+        Ok(if speed > tol.confusion() {
+            (radius * 8.0 / speed).min(gap * 0.45)
+        } else {
+            gap * 0.45
+        })
+    };
+    let (from, to) = (range.0 - reach(range.0)?, range.1 + reach(range.1)?);
+    // A piece of the curve, laid from `start` in parameter.
+    let piece = |a: f64, b: f64, start: f64| -> OgeomResult<_> {
+        let part = spline.segment((a, b), tol)?;
+        Ok((
+            part.knots().reparameterized(start, start + (b - a))?,
+            part.control_points().to_vec(),
+        ))
+    };
+    let (knots, control) = if from < lo + eps * 2.0 {
+        let from = from.min(lo - eps * 2.0);
+        ogeom_math::bspline::join(&piece(from + turn, hi, from)?, &piece(lo, to, lo)?)?
+    } else if to > hi - eps * 2.0 {
+        let to = to.max(hi + eps * 2.0);
+        ogeom_math::bspline::join(&piece(from, hi, from)?, &piece(lo, to - turn, hi)?)?
+    } else {
+        piece(from, to, from)?
+    };
+    Ok(Some(ogeom_geom::BSplineCurve::rational(knots, control)?))
+}
+
 /// An open arc of a conic over `range`, carried on past both ends along
 /// the conic itself by eight radii of length, or less where the two
 /// carried ends would come within a tenth of the arc's complement of each
@@ -280,7 +329,11 @@ pub(super) fn crease_loop(
     hosts: [&Shape; 2],
     tol: Tolerances,
 ) -> OgeomResult<Option<Vec<LoopPiece>>> {
-    let Some((start, end)) = ogeom_algo::edge_vertices(model, edge)? else {
+    // Every curve here is read as stored, over its stored range, so every
+    // edge's vertices are read in the stored order too: a reversed
+    // occurrence's would set its end at the curve's start.
+    let stored = |e: &Shape| ogeom_algo::edge_vertices(model, &e.oriented(Orientation::Forward));
+    let Some((start, end)) = stored(edge)? else {
         return Ok(None);
     };
     // The edges both hosts share, other than the seat: the rest of the
@@ -321,7 +374,7 @@ pub(super) fn crease_loop(
             if used.contains(&candidate.node()) {
                 continue;
             }
-            let Some((a, b)) = ogeom_algo::edge_vertices(model, candidate)? else {
+            let Some((a, b)) = stored(candidate)? else {
                 continue;
             };
             let (forward, far) = if a.node() == at {

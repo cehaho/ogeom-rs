@@ -229,8 +229,8 @@ fn build(
                 )?;
             }
             _ => {
-                // A band ending on a convex pipe's sections is trimmed
-                // back inside its crease, and its ball is held to it.
+                // A band ending on a pipe's sections, convex or concave, is
+                // trimmed back inside its crease, and its ball is held to it.
                 let mut march = || {
                     crate::marched::marched_wedge(
                         model,
@@ -242,9 +242,9 @@ fn build(
                         tol,
                     )
                 };
-                let held = pipes.iter().any(|(_, pipe, ends)| {
-                    !pipe.additive && ends.iter().any(|e| e.neighbour == index)
-                });
+                let held = pipes
+                    .iter()
+                    .any(|(_, _, ends)| ends.iter().any(|e| e.neighbour == index));
                 if held {
                     crate::marched::held_to_crease(march)?;
                 } else {
