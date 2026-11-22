@@ -70,6 +70,13 @@ pub(crate) fn build_held_band_by(
     };
     let apex_on = |plane: &ogeom_math::Plane, near: f64| -> OgeomResult<f64> {
         let mut t = near;
+        let (lo, hi) = guide.domain();
+        if !guide.is_periodic() && !(lo..=hi).contains(&t) {
+            ogeom_bail!(
+                Construction,
+                "a run-out cap's station stands past the end of its crease's guide"
+            );
+        }
         for _ in 0..40 {
             let f = plane.signed_distance_to(guide.point_at(t, tol)?);
             if f.abs() <= tol.confusion() * 0.01 {
@@ -80,6 +87,9 @@ pub(crate) fn build_held_band_by(
                 break;
             }
             t -= f / df;
+            if !guide.is_periodic() && !(lo..=hi).contains(&t) {
+                break;
+            }
         }
         ogeom_bail!(
             Construction,

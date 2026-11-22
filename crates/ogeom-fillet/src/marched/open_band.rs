@@ -532,6 +532,16 @@ pub(super) fn open_runout_wedge(
                     step = -f / slope;
                     previous = (w, f);
                     w += step;
+                    // The vertex's own station may stand a whisker past the
+                    // vertex; a guide that ends at the vertex has none.
+                    let (lo, hi) = guide.domain();
+                    if !guide.is_periodic() && !(lo..=hi).contains(&w) {
+                        ogeom_bail!(
+                            Construction,
+                            "the section holding a band's end vertex stands past \
+                             the end of its crease's guide"
+                        );
+                    }
                     found = section(w)?;
                     f = off(&found);
                 }
