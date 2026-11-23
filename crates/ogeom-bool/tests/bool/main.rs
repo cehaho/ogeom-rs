@@ -20,6 +20,7 @@ mod marched_fuse;
 mod narrow_chart;
 mod on_face;
 mod pole_joint;
+mod quiet_sliver;
 mod revolution_booleans;
 mod self_union;
 mod sheet_booleans;

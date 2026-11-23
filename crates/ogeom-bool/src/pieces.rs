@@ -445,7 +445,15 @@ pub(crate) fn quiet_piece(
         }
         rings.push(ring);
     }
-    let Some(e) = face.edges.first() else {
+    // Read off an edge longer than a short one where the face has one: the
+    // middle of a short edge stands at a vertex's doorstep, where the
+    // other solid's faces meeting there may read it on their boundary.
+    let Some(e) = face
+        .edges
+        .iter()
+        .find(|e| e.bound.diagonal() > quiet_edge(tol))
+        .or_else(|| face.edges.first())
+    else {
         return Ok(None);
     };
     let probe = e

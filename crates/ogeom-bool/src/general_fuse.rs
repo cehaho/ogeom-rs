@@ -1523,16 +1523,28 @@ pub(crate) fn general_fuse_as(
         quiet[0][t.face_a] = false;
         quiet[1][t.face_b] = false;
     }
+    // A face kept from quiet by nothing but a short edge is split only to
+    // learn whether that edge is dust: settled once every face's strands
+    // are known, below.
+    let mut short_only: [Vec<bool>; 2] = [vec![false; ga.faces.len()], vec![false; gb.faces.len()]];
+    let quiet_edge = quiet_edge(tol);
     for (side, solid, same) in [(0_usize, &ga, &same_a), (1, &gb, &same_b)] {
         for (fi, face) in solid.faces.iter().enumerate() {
             if !same[fi].is_empty()
                 || !face.poles.is_empty()
-                || face.edges.iter().any(|e| {
-                    paves.contains_key(&e.node)
-                        || e.ends[0].0.distance(e.ends[1].0) <= quiet_edge(tol)
-                        || e.bound.diagonal() <= quiet_edge(tol)
-                })
+                || face.edges.iter().any(|e| paves.contains_key(&e.node))
             {
+                quiet[side][fi] = false;
+            } else if face.edges.iter().any(|e| {
+                e.ends[0].0.distance(e.ends[1].0) <= quiet_edge || e.bound.diagonal() <= quiet_edge
+            }) {
+                // An edge whose ends meet but which runs long (a circle,
+                // a loop) is no sliver's side: its face is split as ever.
+                short_only[side][fi] = quiet[side][fi]
+                    && face.edges.iter().all(|e| {
+                        e.ends[0].0.distance(e.ends[1].0) > quiet_edge
+                            || e.bound.diagonal() <= quiet_edge
+                    });
                 quiet[side][fi] = false;
             }
         }
@@ -1569,6 +1581,29 @@ pub(crate) fn general_fuse_as(
             && (a.2.0 - b.2.0).abs() <= tol.parametric()
             && (a.2.1 - b.2.1).abs() <= tol.parametric()
     };
+    // A face kept from quiet only by a short edge, none of whose edges any
+    // face's chart collapsed, is left alone after all: its short edges
+    // are no one's dust, and nothing else touches it. Split, a sliver of
+    // a fillet's foot no section reaches is arranged for nothing, and a
+    // chart too narrow for its snap refuses it. A face one of whose edges
+    // a neighbour collapsed is split as before: kept whole, it would keep
+    // an edge the neighbour dropped.
+    for (side, solid) in [(0_usize, &ga), (1, &gb)] {
+        for (fi, face) in solid.faces.iter().enumerate() {
+            // A sheet's tool prepared none of its faces.
+            if !short_only[side][fi] || fi >= prepared[side].len() {
+                continue;
+            }
+            let collapsed = face.edges.iter().any(|e| {
+                let key = (0, e.node.index() as usize, e.crange);
+                dust.iter().any(|d| same_key(d, &key))
+            });
+            if !collapsed {
+                quiet[side][fi] = true;
+                prepared[side][fi] = Some((Vec::new(), 0.0, Vec::new()));
+            }
+        }
+    }
     // The other solid's boundary, prepared once per side. It is asked once
     // per face piece, and what it costs to prepare (every face's trimming
     // rings, polylined) does not depend on the point being asked about.
