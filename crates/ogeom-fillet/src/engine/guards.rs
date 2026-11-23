@@ -251,6 +251,63 @@ pub(crate) fn input_problems(
     Ok(Some(InputProblems))
 }
 
+/// What the check says of a face whose outward normal it reads pointing
+/// into the material.
+const TURNED: &str = "its orientation is reversed";
+
+/// The problems of `found`, the check of `built`, that are the blend's own.
+/// Within [`input_problems`], a problem on a sub-shape of the input, or on
+/// the copy `built`'s history made of it, that the input already had of
+/// the same kind (its words, figures aside) is the input's. A face read
+/// turned inside out holds only where a second reading, at a tenth of the
+/// check's chord and on the faces accused alone, finds it so again: the
+/// check's boundary is drawn coarse enough to put a thin band's material
+/// on the wrong side of a face beside it.
+///
+/// # Errors
+///
+/// As probing the faces again, other than a boundary the probe cannot
+/// build, which keeps the accusation.
+pub(crate) fn owned_problems(
+    model: &Model,
+    built: &ogeom_algo::Built,
+    found: ogeom_algo::Diagnosis,
+    tol: Tolerances,
+) -> OgeomResult<Vec<ogeom_algo::Problem>> {
+    let kind = |what: &str| -> String { what.chars().filter(|c| !c.is_ascii_digit()).collect() };
+    let mut left: Vec<ogeom_algo::Problem> = INHERITED.with(|held| match held.borrow().as_ref() {
+        None => found.problems,
+        Some(inherited) => found
+            .problems
+            .into_iter()
+            .filter(|p| {
+                !inherited.problems.iter().any(|(at, what)| {
+                    kind(what) == kind(&p.what)
+                        && (at.0.is_same(&p.at)
+                            || built.history.copy_of(&at.0).is_some_and(|c| c.is_same(&p.at)))
+                })
+            })
+            .collect(),
+    });
+    let accused: Vec<Shape> = left
+        .iter()
+        .filter(|p| p.what.contains(TURNED))
+        .map(|p| p.at.clone())
+        .collect();
+    if !accused.is_empty() {
+        match ogeom_algo::turned_in_at(model, &built.shape, &accused, tol.confusion() * 1e3, tol) {
+            Ok(still) => {
+                left.retain(|p| !p.what.contains(TURNED) || still.iter().any(|f| f.is_same(&p.at)));
+            }
+            Err(e @ (ogeom_core::OgeomError::Cancelled | ogeom_core::OgeomError::Dangling(_))) => {
+                return Err(e);
+            }
+            Err(_) => {}
+        }
+    }
+    Ok(left)
+}
+
 /// The built solid's own guards: the kernel's check, and no two faces folded
 /// flat along an edge. Within [`input_problems`], a problem the input
 /// already had on a sub-shape left as it came is not the blend's, nor are

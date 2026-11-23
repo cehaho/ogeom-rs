@@ -560,6 +560,25 @@ pub(crate) fn probe_boundary(
     crate::SolidBoundary::of(model, solid, tol.confusion() * 1e4, tol)
 }
 
+/// The faces of `faces` whose probe against `solid`'s boundary, its
+/// faces drawn at `chord`, finds material on their outside: a reading of
+/// [`inside_out_faces`] taken again, on the faces it accused, at a finer
+/// chord than its own.
+///
+/// # Errors
+///
+/// As building the boundary or probing the faces.
+pub fn turned_in_at(
+    model: &Model,
+    solid: &Shape,
+    faces: &[Shape],
+    chord: f64,
+    tol: Tolerances,
+) -> OgeomResult<Vec<Shape>> {
+    let boundary = crate::SolidBoundary::of(model, solid, chord, tol)?;
+    turned_in_against(model, &boundary, faces, tol)
+}
+
 /// The faces of `faces` whose probe against `boundary` finds material on
 /// their outside, probed in parallel.
 fn turned_in_against(

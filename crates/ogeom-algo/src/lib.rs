@@ -73,6 +73,7 @@ pub use chart_cross::{ChartCrossing, chart_crossings};
 pub use check::{
     Diagnosis, Problem, Severity, chart_breaks, check, check_kept, check_self_intersection,
     check_self_intersection_near, check_tessellation, inside_out_faces, inside_out_faces_kept,
+    turned_in_at,
     restore_containment,
 };
 pub use classify::{

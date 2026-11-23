@@ -406,7 +406,10 @@ pub(super) fn applied(
     let Some(built) = super::fallback::applied(model, solid, &edges, &tools, tol)? else {
         return Ok(None);
     };
-    if !ogeom_algo::check(model, &built.shape, tol)?.is_valid() {
+    // Held to what the bands did: the input's own problems, carried over
+    // by the booleans, are not theirs.
+    let found = ogeom_algo::check(model, &built.shape, tol)?;
+    if !found.is_valid() && !super::guards::owned_problems(model, &built, found, tol)?.is_empty() {
         return Ok(None);
     }
     Ok(Some(built))
