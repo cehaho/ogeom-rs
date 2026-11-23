@@ -628,6 +628,7 @@ fn note_rails(
         // The border lying on this face, wherever the face's surface
         // reaches it, and over most of the band.
         let mut rail = None;
+        let mut rail_u = u0;
         for (u, touch) in [(u0, blend.touch_first[mid]), (u1, blend.touch_second[mid])] {
             let (mut inside, mut on) = (0, true);
             for k in 0..=ALONG {
@@ -639,10 +640,12 @@ fn note_rails(
             }
             if on && inside * 2 > ALONG {
                 rail = Some(touch);
+                rail_u = u;
                 break;
             }
         }
         let Some(touch) = rail else { continue };
+        rail_held_by(model, solid, edge, &face, host, surface, rail_u, (v0, v1), tol)?;
         // The ball's side of the host, read at its centre over the middle
         // station's touch.
         let (Some((_, ball)), Some((q, _))) = (foot(blend.spine[mid])?, foot(touch)?) else {
@@ -666,6 +669,90 @@ fn note_rails(
         if clear {
             ogeom_bool::note_meeting_along_edge(model, band, host_id, tol)?;
         }
+    }
+    Ok(())
+}
+
+/// Refuse a band whose rail on `face` leaves the face's region into the
+/// material: read at the rail's samples, each one on the face's chart, or
+/// failing that on another face of `solid` it runs on to, or out of the
+/// solid where the band is cut off. A rail running on the face's surface
+/// under a lip the face is trimmed by (a flare standing over a drum's
+/// foot) rolls under material no face holds, and the band built there
+/// cuts through the lip instead of rounding onto it.
+///
+/// # Errors
+///
+/// [`OgeomError::Construction`](ogeom_core::OgeomError::Construction),
+/// naming the fractions of the rail where it leaves the face and comes
+/// back, where some sample stands in the material off every face.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the face, its surface, the band's and where its rail runs"
+)]
+fn rail_held_by(
+    model: &Model,
+    solid: &Shape,
+    edge: &Shape,
+    face: &Shape,
+    host: &SurfaceGeometry,
+    band: &SurfaceGeometry,
+    u: f64,
+    (v0, v1): (f64, f64),
+    tol: Tolerances,
+) -> OgeomResult<()> {
+    use ogeom_geom::Surface as _;
+    const ALONG: u32 = 32;
+    let mut probe = crate::support::LazyProbe::default();
+    let mut under: Option<(f64, f64)> = None;
+    // The edge, read at as many points as the rail. A rail point whose
+    // nearest of them is one of the edge's ends stands past it, on the
+    // stretch a band is carried on beyond its edge; one nearer an end than
+    // twice its own offset from the edge stands where the faces at that
+    // end trim the band back. Only the band along the edge, clear of its
+    // ends, is held to its face.
+    let Ok((crease, (t0, t1))) = crate::support::edge_curve(model, edge, tol) else {
+        return Ok(());
+    };
+    let marks = (0..=ALONG)
+        .map(|k| crease.point_at(t0 + (t1 - t0) * f64::from(k) / f64::from(ALONG), tol))
+        .collect::<OgeomResult<Vec<Point>>>()?;
+    for k in 1..ALONG {
+        let fraction = f64::from(k) / f64::from(ALONG);
+        let p = band.point_at(u, v0 + (v1 - v0) * fraction, tol)?;
+        let nearest = (0..marks.len())
+            .min_by(|&a, &b| marks[a].distance(p).total_cmp(&marks[b].distance(p)))
+            .unwrap_or(0);
+        let last = marks.len() - 1;
+        let offset = marks[nearest].distance(p);
+        if nearest == 0
+            || nearest == last
+            || p.distance(marks[0]).min(p.distance(marks[last])) <= 2.0 * offset
+        {
+            continue;
+        }
+        let (hu, hv) = ogeom_geom::project_on_surface(host, p, 16, tol)?.parameters;
+        if crate::support::chart_holds(model, face, Point2::new(hu, hv), tol)?
+            || crate::support::on_face_or_boundary(model, solid, face, p, tol)?
+        {
+            continue;
+        }
+        let inside = match probe.get(model, solid, tol)? {
+            Some(probe) => probe.holds(model, p, tol)? == ogeom_algo::Containment::In,
+            None => false,
+        };
+        if inside {
+            under = Some(under.map_or((fraction, fraction), |(a, _)| (a, fraction)));
+        }
+    }
+    if let Some((from, to)) = under {
+        ogeom_bail!(
+            Construction,
+            "a marched band's contact leaves the face it rolls on into the material \
+             between {from:.3} and {to:.3} of its rail: the face is trimmed there by \
+             material the ball would have to roll onto, a hand-over the band does not \
+             make; see docs/CAPABILITIES.md, fillet.edge-blends"
+        );
     }
     Ok(())
 }

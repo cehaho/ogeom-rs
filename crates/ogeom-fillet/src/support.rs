@@ -2107,6 +2107,41 @@ pub(crate) fn ball_fits_within(
     // runs past; a curved edge's band is not, so its contacts are held to
     // its faces.
     let curved = !matches!(curve, Curve::Line(_));
+    // Where the setback changes between two stations (a crease opening
+    // wider toward its middle), the contact sweeps across its face between
+    // them, and a face trimmed short there (a lip festooning a drum's
+    // foot) lets it run off unseen. Such a stretch is halved until the
+    // setback holds within a tenth of its widest across each piece, or the
+    // piece is a sixty-fourth of the edge.
+    let setback_at = |fraction: f64| -> OgeomResult<Option<f64>> {
+        let t = range.0 + (range.1 - range.0) * fraction;
+        let p = curve.point_at(t, tol)?;
+        let (Some((_, n0)), Some((_, n1))) = (normal_at(face0, p)?, normal_at(face1, p)?) else {
+            return Ok(None);
+        };
+        let turn = n0.dot(n1).clamp(-1.0, 1.0).acos();
+        Ok(Some(radius_at(fraction) * (turn * 0.5).tan()))
+    };
+    let mut fractions: Vec<f64> = fractions.to_vec();
+    let mut halved = Vec::new();
+    let mut pending: Vec<(f64, f64)> = fractions.windows(2).map(|w| (w[0], w[1])).collect();
+    while let Some((a, b)) = pending.pop() {
+        if b - a <= 1.0 / 64.0 + 1e-12 {
+            continue;
+        }
+        let (Some(sa), Some(sb)) = (setback_at(a)?, setback_at(b)?) else {
+            continue;
+        };
+        if (sa - sb).abs() <= 0.1 * sa.max(sb) {
+            continue;
+        }
+        let m = f64::midpoint(a, b);
+        halved.push(m);
+        pending.push((a, m));
+        pending.push((m, b));
+    }
+    fractions.extend(halved);
+    fractions.sort_by(f64::total_cmp);
     // The stations; the corners of the faces inside a straight band, which
     // refuse a contact standing inside the solid and add none; then the
     // reach probes near each end, which hold a concave band's contacts to
@@ -2191,10 +2226,44 @@ pub(crate) fn ball_fits_within(
         } else {
             concave_seat = Some(concave_seat.unwrap_or(true) && !convex);
         }
+        // The ball's exact section at the station, sought only where the
+        // estimated setback would refuse: the march's own seat solve, from
+        // the estimated contacts, with the ball on the outward side of both
+        // faces. The contact on the first face or the second, with its
+        // parameters; `None` where the solve finds no seat.
+        let exact_contact = |first: bool| -> OgeomResult<Option<(Point, (f64, f64))>> {
+            let outward = |face: &Shape| {
+                if face.orientation() == Orientation::Reversed {
+                    -1
+                } else {
+                    1
+                }
+            };
+            let (u0, v0) = ogeom_algo::project_on_surface(&s0, p + d0 * setback, 16, tol)?.parameters;
+            let (u1, v1) = ogeom_algo::project_on_surface(&s1, p + d1 * setback, 16, tol)?.parameters;
+            let Ok(x) = crate::march::seat_section(
+                &s0,
+                &s1,
+                radius,
+                &curve,
+                crate::march::Sides {
+                    first: outward(face0),
+                    second: outward(face1),
+                },
+                t,
+                [u0, v0, u1, v1],
+                tol,
+            ) else {
+                return Ok(None);
+            };
+            let (u, v, surface) = if first { (x[0], x[1], &s0) } else { (x[2], x[3], &s1) };
+            Ok(Some((surface.point_at(u, v, tol)?, (u, v))))
+        };
         let mut station_missed = false;
-        for (face, surface, step, normals) in
-            [(face0, &s0, d0, [n0, n1]), (face1, &s1, d1, [n1, n0])]
-        {
+        for (first, face, surface, step, normals) in [
+            (true, face0, &s0, d0, [n0, n1]),
+            (false, face1, &s1, d1, [n1, n0]),
+        ] {
             let guess = p + step * setback;
             let found = ogeom_algo::project_on_surface(surface, guess, 16, tol)?;
             let (u, v) = found.parameters;
@@ -2220,9 +2289,36 @@ pub(crate) fn ball_fits_within(
             // nothing, past the side of a face that narrows to a cusp or
             // ends short of the band.
             if off && curved && (probing || !convex) {
+                // `radius · tan(φ/2)` reads the setback off the tangent
+                // planes at the edge; across faces curving apart it reaches
+                // further than the ball does. The exact section settles a
+                // contact the estimate puts off the face: held there, the
+                // station holds; a solve that fails keeps the refusal.
+                if let Some((exact, (u, v))) = exact_contact(first)?
+                    && (chart_holds(model, face, ogeom_math::Point2::new(u, v), tol)?
+                        || on_boundary(model, solid, exact, tol)?)
+                {
+                    if !probing {
+                        contacts.push(Contact {
+                            face: face.clone(),
+                            at: exact,
+                            setback,
+                        });
+                    }
+                    continue;
+                }
+                // Under material the face is trimmed by (a lip festooning
+                // a drum's foot), the ball would have to roll onto it.
+                let under = match probe.get(model, solid, tol)? {
+                    Some(probe) => probe.holds(model, at, tol)? == ogeom_algo::Containment::In,
+                    None => false,
+                };
                 // Where a caller cuts the band off at the face's side after
-                // building it, the plane of that side is handed over.
-                if let Some((origin, normal)) = side_plane(model, solid, face, p, at, tol)?
+                // building it, the plane of that side is handed over: a
+                // contact outside the solid only, since a band cut off
+                // there under material would cut through it.
+                if !under
+                    && let Some((origin, normal)) = side_plane(model, solid, face, p, at, tol)?
                     && cut_off_at(origin, normal, [p, at], radius)
                 {
                     continue;
@@ -2241,6 +2337,16 @@ pub(crate) fn ball_fits_within(
                          contact crosses a tangent seam onto the face beyond, at {across:?}, \
                          and a marched band does not carry its support across a tangent \
                          seam; see docs/CAPABILITIES.md, fillet.edge-blends"
+                    );
+                }
+                if under {
+                    ogeom_bail!(
+                        Construction,
+                        "a concave blend of radius {radius} on the edge through {p:?} sets \
+                         back {setback} across a face that does not reach so far: its \
+                         contact runs on under material that trims the face, at {at:?}, \
+                         onto which a marched band does not hand its support over; see \
+                         docs/CAPABILITIES.md, fillet.edge-blends"
                     );
                 }
                 ogeom_bail!(

@@ -113,6 +113,9 @@ pub(crate) fn rounds_piped(
             Ok(Some(built))
         }
         Err(e @ OgeomError::Cancelled) => Err(e),
+        // A pipe's chain is asked for because its ball changes walls; the
+        // caller refuses by that name, and says why no pipe closed it.
+        Err(e @ OgeomError::Construction(_)) if piped => Err(e),
         Ok(None) | Err(OgeomError::Construction(_) | OgeomError::NotDone(_)) => Ok(None),
         Err(e) => Err(e),
     }

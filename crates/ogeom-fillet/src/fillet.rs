@@ -960,15 +960,19 @@ fn piped_or_refused(
     tol: Tolerances,
 ) -> OgeomResult<Option<Built>> {
     if let Some(off) = crate::engine::switch_over::off_vertex(model, solid, edges, tol)? {
-        if let Some(built) = crate::engine::piped_rounds(model, solid, edges, true, tol)? {
-            return crate::engine::merged(model, solid, built, tol).map(Some);
-        }
+        // Why no pipe closed it, where the pipes' route says.
+        let why = match crate::engine::piped_rounds(model, solid, edges, true, tol) {
+            Ok(Some(built)) => return crate::engine::merged(model, solid, built, tol).map(Some),
+            Ok(None) => String::new(),
+            Err(OgeomError::Construction(cause)) => format!(": {cause}"),
+            Err(e) => return Err(e),
+        };
         let p = off.at;
         ogeom_bail!(
             Construction,
             "the ball changes walls off the vertex at ({:.6}, {:.6}, {:.6}): its contact \
              crosses the seam between the walls {:.3} along the chain from the vertex's \
-             section, and the rounds joined there do not close the corner",
+             section, and the rounds joined there do not close the corner{why}",
             p.x,
             p.y,
             p.z,

@@ -54,6 +54,7 @@ mod corner_in_band;
 mod curved_chamfer;
 mod exact_limits;
 mod extrusion_cap;
+mod feston;
 mod fillet;
 mod fillet_cost;
 mod fillet_over_bevel;
