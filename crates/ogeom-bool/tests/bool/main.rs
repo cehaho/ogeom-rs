@@ -24,5 +24,6 @@ mod revolution_booleans;
 mod self_union;
 mod sheet_booleans;
 mod spline_extrusion;
+mod stated_vertex;
 mod stub_edges;
 mod volume_difference;
