@@ -32,6 +32,10 @@ const ROUND: f64 = 1.4;
 /// The contact's radius on the plate, and the radius the centre runs at.
 const RHO: f64 = PIN + ROUND;
 
+/// How far a normal of the round may stand off its ball's, as unit
+/// vectors: measured at most 9.1e-3 at `d = 1`, beside `X`'s ends.
+const NORMALS: f64 = 1e-2;
+
 /// The pin on its plate, the plate's edge `d` from the axis, and the foot's
 /// edges.
 fn pin_near_an_edge(model: &mut Model, d: f64) -> (Shape, Vec<Shape>) {
@@ -82,21 +86,20 @@ fn on_arc(centre: Point, a: Point, b: Point, u: f64) -> Point {
     centre + (p * theta.cos() + axis.cross(p) * theta.sin()) * ROUND
 }
 
-/// How far `p` stands from the nearest centre of the round's balls: the
-/// band's (a radius up the pin's offset, off the run) and the run's.
-fn from_the_centres(d: f64, p: Point) -> f64 {
+/// The nearest centre to `p` of the band's balls (a radius up the pin's
+/// offset, off the run), and of the run's.
+fn nearest_centres(d: f64, p: Point) -> [Point; 2] {
     let first = (d / RHO).asin();
     let last = core::f64::consts::PI - first;
     // The band's: in closed form where the nearest point of its circle is
     // off the run, else at a crossing.
     let psi = p.y.atan2(p.x);
     let band = if (first..=last).contains(&psi) {
-        [first, last]
-            .iter()
-            .map(|a| p.distance(Point::new(RHO * a.cos(), RHO * a.sin(), ROUND)))
-            .fold(f64::INFINITY, f64::min)
+        let at = |a: f64| Point::new(RHO * a.cos(), RHO * a.sin(), ROUND);
+        let (f, l) = (at(first), at(last));
+        if p.distance(f) <= p.distance(l) { f } else { l }
     } else {
-        (p.x.hypot(p.y) - RHO).hypot(p.z - ROUND)
+        Point::new(RHO * psi.cos(), RHO * psi.sin(), ROUND)
     };
     // The run's: sampled, then refined about the best sample.
     let at = |phi: f64| p.distance(resting(d, phi).0);
@@ -119,7 +122,13 @@ fn from_the_centres(d: f64, p: Point) -> f64 {
             lo = a;
         }
     }
-    band.min(at(0.5 * (lo + hi)))
+    [band, resting(d, 0.5 * (lo + hi)).0]
+}
+
+/// How far `p` stands from the nearest centre of the round's balls.
+fn from_the_centres(d: f64, p: Point) -> f64 {
+    let [band, run] = nearest_centres(d, p);
+    p.distance(band).min(p.distance(run))
 }
 
 /// The surface each face of `shape` stands on.
@@ -161,7 +170,13 @@ fn a_rolling_ball_whose_sweep_folds_is_cut_where_the_band_swallows_it() {
 /// the round near the crossings stands inside a ball by more than that.
 #[test]
 fn the_cut_round_holds_its_balls_and_stands_inside_none() {
-    let d = 1.0;
+    for d in [1.0, 1.068] {
+        holds_its_balls_and_stands_inside_none(d);
+    }
+}
+
+/// [`the_cut_round_holds_its_balls_and_stands_inside_none`] at `d`.
+fn holds_its_balls_and_stands_inside_none(d: f64) {
     let mut model = Model::new();
     let (solid, foot) = pin_near_an_edge(&mut model, d);
     let built = ogeom_fillet::BlendRequest::new()
@@ -191,8 +206,8 @@ fn the_cut_round_holds_its_balls_and_stands_inside_none() {
         .iter()
         .filter(|e| on_runs.iter().any(|x| x.is_same(e)))
         .collect();
-    // Past the cut (it reaches 0.0402 along the run's azimuth), the exact
-    // arcs.
+    // Past the cut (it reaches 0.0402 along the run's azimuth at `d = 1`,
+    // less nearer the fold's least), the exact arcs.
     let first = (d / RHO).asin();
     let last = core::f64::consts::PI - first;
     let near = ogeom_algo::PointDistance::of(&model, &built, T).unwrap();
@@ -202,7 +217,7 @@ fn the_cut_round_holds_its_balls_and_stands_inside_none() {
         for j in 0..=16 {
             let p = on_arc(c, a, b, f64::from(j) / 16.0);
             let off = near.nearest(p, T).unwrap().0;
-            assert!(off <= 2e-6, "phi {phi}, u {}: {off:e} off", f64::from(j) / 16.0);
+            assert!(off <= 2e-6, "d {d}, phi {phi}, u {}: {off:e} off", f64::from(j) / 16.0);
         }
     }
     // The round's points about the crossings, none inside a ball.
@@ -222,17 +237,90 @@ fn the_cut_round_holds_its_balls_and_stands_inside_none() {
             }
             read += 1;
             let gap = from_the_centres(d, p) - ROUND;
-            assert!(gap >= -2e-6, "{p:?} stands {:e} inside a ball", -gap);
+            assert!(gap >= -2e-6, "d {d}: {p:?} stands {:e} inside a ball", -gap);
+        }
+    }
+    assert!(read > 500, "d {d}: {read} points read");
+    assert_eq!(shared.len(), 6, "d {d}: three edges at each crossing");
+}
+
+/// At `d = 1`, meshed fine about the crossings (where `X` leaves the arcs
+/// at `A` and comes back at `B`, the round's normals turning from the
+/// band's balls to the run's): each point's normal is its ball's, from the
+/// point to its centre; on `X`, where it stands on a ball of each, either's.
+///
+/// Save at `X`'s own ends, its vertices at `A` and `B`: the run's piece
+/// meets them where its sweep folds (its normal turned back there, or
+/// none at the fold's very end), and they are counted apart. Measured,
+/// the run's piece's normal turned back at those four vertices alone; none
+/// beside them stands more than 9.1e-3 off.
+#[test]
+fn the_cut_round_turns_its_normals_with_its_balls() {
+    let d = 1.0;
+    let mut model = Model::new();
+    let (solid, foot) = pin_near_an_edge(&mut model, d);
+    let built = ogeom_fillet::BlendRequest::new()
+        .round(foot.iter().cloned(), ROUND)
+        .build(&mut model, &solid, T)
+        .unwrap()
+        .shape;
+    let first = (d / RHO).asin();
+    let last = core::f64::consts::PI - first;
+    let to_crossing = |p: Point| {
+        let psi = p.y.atan2(p.x);
+        (psi - first).abs().min((psi - last).abs())
+    };
+    // `X`'s ends: the result's vertices on a crossing's arc, off its ends.
+    let ends: Vec<Point> = explore_unique(&model, &built, ShapeType::Vertex)
+        .unwrap()
+        .into_iter()
+        .map(|v| model.node(&v).unwrap().data().as_vertex().unwrap().point)
+        .filter(|p| to_crossing(*p) <= 1e-6 && p.x.hypot(p.y) > PIN + 0.1 && p.z > 0.1)
+        .collect();
+    assert_eq!(ends.len(), 4, "{ends:?}");
+    let deflection = ogeom_mesh::Deflection {
+        chord: 1e-5,
+        ..ogeom_mesh::Deflection::default()
+    };
+    let (mut read, mut at_ends) = (0, 0);
+    for (f, surface) in faces_on(&model, &built) {
+        if !matches!(surface, SurfaceGeometry::Torus(_) | SurfaceGeometry::BSpline(_)) {
+            continue;
+        }
+        let mesh = ogeom_mesh::triangulate_face(&model, &f, deflection, T).unwrap();
+        for (p, n) in mesh.positions.iter().zip(&mesh.normals) {
+            if to_crossing(*p) > 0.01 {
+                continue;
+            }
+            if ends.iter().any(|e| e.distance(*p) <= 1e-9) {
+                at_ends += 1;
+                continue;
+            }
+            read += 1;
+            let centres = nearest_centres(d, *p);
+            let nearest = centres
+                .iter()
+                .map(|c| p.distance(*c))
+                .fold(f64::INFINITY, f64::min);
+            let off = centres
+                .iter()
+                .filter(|c| p.distance(**c) <= nearest + 2e-6)
+                .map(|c| (*n - (*c - *p) / ROUND).magnitude())
+                .fold(f64::INFINITY, f64::min);
+            assert!(off <= NORMALS, "{p:?}: its normal {n:?} stands {off:e} off its ball's");
         }
     }
     assert!(read > 500, "{read} points read");
-    assert_eq!(shared.len(), 6, "three edges at each crossing");
+    // Each end in the three faces meeting there.
+    assert!(at_ends <= 3 * ends.len(), "{at_ends} points at X's ends");
 }
 
 /// Folded too slightly for the cut to be read (`r k` = 1.00012 at
-/// `d = 1.069`: next to the crossing's arc the band's balls swallow the
-/// sweep too shallowly for `X` to be found there): not cut, and refused by
-/// name.
+/// `d = 1.069`): at a point of `X` between `A` and `B` the band's balls are
+/// not found to swallow the run's ball's arc a billionth of the run past
+/// the end. Not cut, and refused by name.
+/// With `d = 1.068` built and `d = 1.070` not folded, the pins of a ratchet:
+/// a fix that builds this one moves it to the folds cut.
 #[test]
 fn a_fold_too_slight_to_cut_is_refused_by_name() {
     let mut model = Model::new();
@@ -245,10 +333,11 @@ fn a_fold_too_slight_to_cut_is_refused_by_name() {
 }
 
 /// The same pin a little farther from the edge: the centre turns no
-/// tighter than the radius, and the round is built as before.
+/// tighter than the radius (from `d = 1.0696`), and the round is built as
+/// before.
 #[test]
 fn a_rolling_ball_turning_no_tighter_than_its_radius_is_built() {
-    for d in [1.1, 1.2] {
+    for d in [1.070, 1.1, 1.2] {
         let mut model = Model::new();
         let (solid, foot) = pin_near_an_edge(&mut model, d);
         let built = ogeom_fillet::BlendRequest::new()

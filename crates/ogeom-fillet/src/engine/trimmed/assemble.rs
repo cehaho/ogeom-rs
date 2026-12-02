@@ -1681,8 +1681,11 @@ pub(super) fn assemble_widened(
                         section(points, edges, made, b, None, p, q)?.0,
                     ]));
                 };
+                // A run cut short there is built along `X`, or refused for
+                // its fold, not handed back.
+                let folds = || super::seats::NotSeated::FoldsOver.name();
                 let (Some(&a), Some(&z)) = (x.points.first(), x.points.last()) else {
-                    return Ok(None);
+                    ogeom_core::ogeom_bail!(Construction, "{}", folds());
                 };
                 let to_b = section(points, edges, made, b, None, p, z)?.0;
                 let from_a = section(points, edges, made, b, None, a, q)?.0;
@@ -1694,10 +1697,10 @@ pub(super) fn assemble_widened(
                     let Some((on_band, band_off)) =
                         super::seats::chart_through(&b.surface, x, tol)?
                     else {
-                        return Ok(None);
+                        ogeom_core::ogeom_bail!(Construction, "{}", folds());
                     };
                     if band_off.max(x.off) > rolled_edge_width(tol) {
-                        return Ok(None);
+                        ogeom_core::ogeom_bail!(Construction, "{}", folds());
                     }
                     let range = x.curve.domain();
                     edges.push(SheetCurve {

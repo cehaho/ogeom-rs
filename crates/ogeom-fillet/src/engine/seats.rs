@@ -79,7 +79,9 @@ pub(crate) struct Swallowed {
     pub points: Vec<Point>,
     /// Each point's `(u, s)`.
     pub at: Vec<(f64, f64)>,
-    /// `X` fitted through its points at their `u`, its parameter.
+    /// `X` fitted through its points at their `u`, its parameter: its `s`
+    /// leaves the end's in proportion to `u`'s distance from `A`'s or `B`'s
+    /// there, so it has a finite speed at both ends.
     pub curve: Curve,
     /// `X` in the chart of the run's fitted surface, read from each
     /// point's `(u, s)`, at the same parameter as [`Self::curve`].
@@ -240,10 +242,12 @@ pub(crate) fn edge_run(
     };
     // How far a point stands outside the balls of the strip's band beyond
     // the run (centred on the spine outside the run's span): its distance
-    // to that part of the spine less the radius, and whether its nearest
-    // centre there is inside it (`false`: one of the run's ends). In closed
-    // form on a circle or a line; `None` on another spine.
-    let band_gap = |p: Point| -> OgeomResult<Option<(f64, bool)>> {
+    // to that part of the spine less the radius; and how far it stands off
+    // the band's own surface (the torus or cylinder about the whole spine),
+    // 0 where its nearest centre is inside that part, else where it is one
+    // of the run's ends. In closed form on a circle or a line; `None` on
+    // another spine.
+    let band_gap = |p: Point| -> OgeomResult<Option<(f64, f64)>> {
         let mut basis = spine;
         while let Curve::Trimmed(t) = basis {
             basis = t.basis();
@@ -276,9 +280,9 @@ pub(crate) fn edge_run(
             let to_end = p
                 .distance(spine.point_at(s0, tol)?)
                 .min(p.distance(spine.point_at(s1, tol)?));
-            return Ok(Some((to_end - radius, false)));
+            return Ok(Some((to_end - radius, (p.distance(foot) - radius).abs())));
         }
-        Ok(Some((p.distance(foot) - radius, true)))
+        Ok(Some((p.distance(foot) - radius, 0.0)))
     };
     // Where the chain passes from one edge into the next (a line into its
     // tangent arc) the seat's offset passes from a cylinder onto a torus
@@ -497,7 +501,13 @@ pub(crate) fn edge_run(
                         }
                     };
                     if let Some(x) = fit_swallowed(&read, &us, (s0, s1), &surface_geometry, tol)?
-                        && x.off <= x.miss + target
+                        && {
+                            // The curve meets the surface at its points, so
+                            // the drift between them is at least the miss
+                            // at them.
+                            debug_assert!(x.miss <= x.off + 1e-10, "{} > {}", x.miss, x.off);
+                            x.off <= x.miss + target
+                        }
                     {
                         found = Some(x);
                         break;
@@ -834,14 +844,12 @@ fn arc_at(b: &Ball, u: f64, radius: f64, tol: Tolerances) -> OgeomResult<Point> 
 /// A station's ball found to within a given distance of both seats.
 type BallTo<'a> = dyn Fn(f64, Option<Point>, f64) -> OgeomResult<Option<Ball>> + 'a;
 
-/// How far a point stands outside the band's balls, and whether its
-/// nearest centre there is on the band's own spine.
-type BandGap<'a> = dyn Fn(Point) -> OgeomResult<Option<(f64, bool)>> + 'a;
+/// How far a point stands outside the band's balls, and how far off the
+/// band's own surface.
+type BandGap<'a> = dyn Fn(Point) -> OgeomResult<Option<(f64, f64)>> + 'a;
 
-/// How many pieces `X` is first read in between `A` and `B`, closer
-/// toward them (where it leaves the arc, and its `s` runs as the root of
-/// its `u`'s distance from theirs): doubled, three times at most, while
-/// its fit misses.
+/// How many pieces `X` is first read in between `A` and `B`, closer toward
+/// them: doubled, three times at most, while its fit misses.
 const ACROSS_FOLD: usize = 32;
 
 /// One end of a run whose sweep folds there, read: [`Swallowed`]'s points
@@ -874,7 +882,8 @@ enum EndFold {
 
 /// The end at `ends.0` of a run running on to `ends.1`, its ball's centre
 /// near `guess`, read where its sweep folds: `X`, from `A` on its arc out
-/// into the run and back to `B` on it, in `pieces` even pieces of `u`.
+/// into the run and back to `B` on it, at `pieces` pieces of `u` closer
+/// toward `A` and `B` (where its `s` turns back to the end's).
 ///
 /// At the end the run's balls fold where `radius * k . d >= 1` over their
 /// arc, `k` the centre path's curvature on the run's side (read as
@@ -882,9 +891,13 @@ enum EndFold {
 /// Each fraction `u` between them is swallowed by the band's balls just
 /// past the end, out to where the run's ball's point at `u` comes out of
 /// them: `X`'s point there, found by bisection on `band_gap` along the
-/// spine. `X` must stand on the band's own balls (not on a ball at an end
-/// of the run) within half the run, and `A` and `B` strictly inside the
-/// arc; otherwise the end is not cut here.
+/// spine. `X` must stand on the band's own surface (the torus or cylinder
+/// its pcurve is read on) within the run's fit, and within half the run,
+/// and `A` and `B` strictly inside the arc; otherwise the end is not cut
+/// here. Beside `A` and `B` its points leave the end's arc so slightly
+/// that their nearest centre may be the end's ball itself: on its sphere,
+/// a hair past the end, they stand off the band's torus by the square of
+/// that hair, and are taken.
 ///
 /// # Errors
 ///
@@ -906,9 +919,9 @@ fn swallowed_at(
     // near `A` and `B`: each ball as close as Newton's steps settle.
     let settle = 0.0;
     let h = step.min(0.125 * span) * way;
-    let mut balls = Vec::with_capacity(4);
+    let mut balls = Vec::with_capacity(5);
     let mut near = guess;
-    for at in [end, end + h, end + 2.0 * h, end + 4.0 * h] {
+    for at in [end, end + h, end + 2.0 * h, end + 4.0 * h, end + 8.0 * h] {
         let Some(b) = ball_to(at, Some(near), settle)? else {
             return Ok(EndFold::Refused);
         };
@@ -916,13 +929,18 @@ fn swallowed_at(
         balls.push(b);
     }
     let tiny = tol.confusion() * 1e-3;
-    let (Some(k1), Some(k2)) = (
+    let (Some(k1), Some(k2), Some(k3)) = (
         bent(balls[0].0, balls[1].0, balls[2].0, tiny),
         bent(balls[0].0, balls[2].0, balls[3].0, tiny),
+        bent(balls[0].0, balls[3].0, balls[4].0, tiny),
     ) else {
         return Ok(EndFold::Refused);
     };
     let k = k1 * 2.0 - k2;
+    // How far the reading may stand off the end's own curvature: the same
+    // reading at twice the steps stands off it about four times as far,
+    // and this takes the whole of their difference.
+    let doubt = radius * (k - (k2 * 2.0 - k3)).magnitude();
     let b0 = &balls[0];
     let (p, q) = ((b0.1 - b0.0) / radius, (b0.2.1.point - b0.0) / radius);
     let axis = p.cross(q).normalized(tol)?;
@@ -938,29 +956,34 @@ fn swallowed_at(
     if most < 1.0 {
         return Ok(EndFold::Clear);
     }
-    let half = (1.0 / (radius * x.hypot(y))).acos();
+    let rk = radius * x.hypot(y);
+    let half = (1.0 / rk).acos();
+    // `A` and `B` as read stand off the fold's true ends by up to the
+    // doubt carried through `toward` and `half`: they are taken that much
+    // inside it, where the band's balls swallow the sweep, never outside,
+    // where they do not and no `X` is found. What that leaves of the fold
+    // beside each is bounded below.
+    let pull = doubt / rk + doubt / (rk * (rk * rk - 1.0).sqrt());
     let (ta, tb) = (toward - half, toward + half);
-    if !(ta > 0.0 && tb < sweep) {
+    if !(ta - pull > 0.0 && tb + pull < sweep && ta + pull < tb - pull) {
         return Ok(EndFold::Refused);
     }
-    let (ua, ub) = (ta / sweep, tb / sweep);
+    let (ua, ub) = ((ta + pull) / sweep, (tb - pull) / sweep);
     let centre = b0.0;
-    let gap_at = |t: f64, u: f64| -> OgeomResult<Option<(f64, Point, bool)>> {
+    let gap_at = |t: f64, u: f64| -> OgeomResult<Option<(f64, Point, f64)>> {
         let Some(b) = ball_to(way.mul_add(t, end), Some(centre), settle)? else {
             return Ok(None);
         };
         let e = arc_at(&b, u, radius, tol)?;
-        Ok(band_gap(e)?.map(|(g, on)| (g, e, on)))
+        Ok(band_gap(e)?.map(|(g, off)| (g, e, off)))
     };
     let mut points = vec![arc_at(b0, ua, radius, tol)?];
     let mut at = vec![(ua, end)];
     let mut reach: f64 = 0.0;
     for j in 1..pieces {
         #[expect(clippy::cast_precision_loss, reason = "a few points")]
-        let u = (ub - ua).mul_add(
-            0.5 * (1.0 - (core::f64::consts::PI * j as f64 / pieces as f64).cos()),
-            ua,
-        );
+        let theta = core::f64::consts::PI * j as f64 / pieces as f64;
+        let u = (ub - ua).mul_add(0.5 * (1.0 - theta.cos()), ua);
         // Bracket the way out: swallowed at `lo`, out at `hi`.
         let mut t = span / 1024.0;
         let Some((g, ..)) = gap_at(t, u)? else {
@@ -1015,10 +1038,10 @@ fn swallowed_at(
             }
         }
         let tx = 0.5 * (lo + hi);
-        let Some((_, e, on)) = gap_at(tx, u)? else {
+        let Some((_, e, off)) = gap_at(tx, u)? else {
             return Ok(EndFold::Refused);
         };
-        if !on {
+        if off > run_fit(tol) {
             return Ok(EndFold::Refused);
         }
         points.push(e);
@@ -1027,6 +1050,27 @@ fn swallowed_at(
     }
     points.push(arc_at(b0, ub, radius, tol)?);
     at.push((ub, end));
+    // Beside `A` and `B`, from as far out as the fold may truly end to
+    // where `X` starts, the sweep is left uncut: no deeper in the band's
+    // balls there, out to twice `X`'s reach beside them, than the run is
+    // fitted to its balls.
+    let beside = 2.0 * (at[1].1 - end).abs().max((at[at.len() - 2].1 - end).abs());
+    let mut deepest: f64 = 0.0;
+    for (from, to) in [((ta - pull) / sweep, ua), ((tb + pull) / sweep, ub)] {
+        for i in 0..=8 {
+            let u = (to - from).mul_add(f64::from(i) / 8.0, from);
+            for k in 0..=16 {
+                let t = beside * 0.5_f64.powi(k);
+                let Some((g, ..)) = gap_at(t, u)? else {
+                    return Ok(EndFold::Refused);
+                };
+                deepest = deepest.min(g);
+            }
+        }
+    }
+    if -deepest > run_fit(tol) {
+        return Ok(EndFold::Refused);
+    }
     Ok(EndFold::Cut(Cut {
         end,
         way,
