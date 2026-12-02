@@ -80,6 +80,7 @@ mod non_local_straight;
 mod overflow;
 mod periodic_pad;
 mod polyhedral_chamfer;
+mod queue_d_aronde;
 mod radius_per_edge;
 mod refit_round;
 mod refusal_culprits;
