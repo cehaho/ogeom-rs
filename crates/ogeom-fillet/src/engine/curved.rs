@@ -208,6 +208,26 @@ pub(crate) fn build_with_widths(
     widths: &[f64],
     tol: Tolerances,
 ) -> OgeomResult<Sheet> {
+    build_with_pcurves(model, points, edges, faces, widths, &[], tol)
+}
+
+/// [`build_with_widths`], each edge named in `known` (by the edges' order)
+/// given its curve on a face whose surface is the one named with it, as
+/// given, before the face fits any other: a curve read where it lies on
+/// the surface, not projected onto it.
+///
+/// # Errors
+///
+/// As [`build_with_widths`].
+pub(crate) fn build_with_pcurves(
+    model: &mut Model,
+    points: &[Point],
+    edges: &[SheetCurve],
+    faces: &[SheetRings],
+    widths: &[f64],
+    known: &[(usize, SurfaceGeometry, ogeom_geom::PlanarCurve)],
+    tol: Tolerances,
+) -> OgeomResult<Sheet> {
     let vertices: Vec<Shape> = points
         .iter()
         .map(|p| ogeom_algo::make_vertex(model, *p).shape)
@@ -262,6 +282,26 @@ pub(crate) fn build_with_widths(
             wires.push(ogeom_algo::make_wire(model, &walked, tol)?.shape);
         }
         let mut built = ogeom_algo::make_face(model, face.surface.clone(), &wires, tol)?.shape;
+        let on = model
+            .node(&built)
+            .and_then(|n| n.data().as_face())
+            .map(|d| d.surface);
+        if let Some(on) = on {
+            for (k, _) in face.rings.iter().flatten() {
+                for (e, surface, pcurve) in known {
+                    if e == k && *surface == face.surface {
+                        ogeom_algo::attach_pcurve(
+                            model,
+                            &made[*k],
+                            pcurve.clone(),
+                            on,
+                            made[*k].location().clone(),
+                            edges[*k].range,
+                        )?;
+                    }
+                }
+            }
+        }
         ogeom_algo::trimmed_or_fitted_where_bare(model, &built, tol)?;
         // A ring through a pole (a sphere's seam walked to it and back)
         // meets itself there in space but not in the chart: the face is

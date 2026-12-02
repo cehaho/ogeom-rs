@@ -1591,6 +1591,13 @@ pub(super) fn assemble_widened(
     // Which run each of those is, by its index in `rolled`, where it is a
     // run's piece rather than the strip's own.
     let mut rolled_runs: Vec<Option<usize>> = Vec::new();
+    // Each run's `X` where it is cut short at a crossing, by the run and
+    // the crossing, as an edge of the sheet; and the curves those edges
+    // have on the band's and the run's surfaces, read from their points'
+    // places on the run rather than projected (a projection onto the run's
+    // surface could land on the sheet it folds into).
+    let mut swallowed_edges: FastMap<(usize, usize), usize> = FastMap::default();
+    let mut known_pcurves: Vec<(usize, SurfaceGeometry, ogeom_geom::PlanarCurve)> = Vec::new();
     for b in bevels {
         let e = &curved.edges[&b.edge];
         // A rolled strip: its pieces either side of its run, each between
@@ -1651,12 +1658,67 @@ pub(super) fn assemble_widened(
                 }
                 Ok(None)
             };
+            // Run `j`'s crossing at its `end` (0 where its contact leaves,
+            // 1 where it comes back): the strip's section from the
+            // contact's point `p` there to the other face's `q`; where the
+            // run is cut short there, the section's arc from `p` to `B`,
+            // `X` from `B` back to `A`, and the arc from `A` to `q`.
+            let crossing = |points: &mut Points,
+                            edges: &mut Vec<SheetCurve>,
+                            made: &mut FastMap<Key, usize>,
+                            swallowed_edges: &mut FastMap<(usize, usize), usize>,
+                            known_pcurves: &mut Vec<(
+                usize,
+                SurfaceGeometry,
+                ogeom_geom::PlanarCurve,
+            )>,
+                            (j, end): (usize, usize),
+                            p: Point,
+                            q: Point|
+             -> OgeomResult<Option<Vec<usize>>> {
+                let Some(x) = &rolled[j].run.swallowed[end] else {
+                    return Ok(Some(vec![
+                        section(points, edges, made, b, None, p, q)?.0,
+                    ]));
+                };
+                let (Some(&a), Some(&z)) = (x.points.first(), x.points.last()) else {
+                    return Ok(None);
+                };
+                let to_b = section(points, edges, made, b, None, p, z)?.0;
+                let from_a = section(points, edges, made, b, None, a, q)?.0;
+                let k = if let Some(&k) = swallowed_edges.get(&(j, end)) {
+                    k
+                } else {
+                    // Both its curves lift within the width a run's
+                    // fitted edges are built to.
+                    let Some((on_band, band_off)) =
+                        super::seats::chart_through(&b.surface, x, tol)?
+                    else {
+                        return Ok(None);
+                    };
+                    if band_off.max(x.off) > rolled_edge_width(tol) {
+                        return Ok(None);
+                    }
+                    let range = x.curve.domain();
+                    edges.push(SheetCurve {
+                        ends: (points.index(a), points.index(z)),
+                        curve: x.curve.clone(),
+                        range,
+                    });
+                    let k = edges.len() - 1;
+                    swallowed_edges.insert((j, end), k);
+                    known_pcurves.push((k, b.surface.clone(), on_band));
+                    known_pcurves.push((k, rolled[j].run.surface.clone(), x.on_run.clone()));
+                    k
+                };
+                Ok(Some(vec![to_b, k, from_a]))
+            };
             let mut rings: Vec<Vec<(usize, bool)>> = Vec::with_capacity(3);
             if closed {
                 // The strip's pieces between its runs: from where one run's
                 // contact comes back to where the next one's leaves.
-                for (i, (_, here)) in runs.iter().enumerate() {
-                    let next = runs[(i + 1) % runs.len()].1;
+                for (i, (jh, here)) in runs.iter().enumerate() {
+                    let (jn, next) = runs[(i + 1) % runs.len()];
                     let (Some(&q1), Some(&q0)) = (here.run.feet.last(), next.run.feet.first())
                     else {
                         return Ok(None);
@@ -1668,14 +1730,37 @@ pub(super) fn assemble_widened(
                     ) else {
                         return Ok(None);
                     };
-                    let back = section(&mut points, &mut edges, &mut made, b, None, p1, q1)?;
-                    let on = section(&mut points, &mut edges, &mut made, b, None, p0, q0)?;
+                    let (Some(back), Some(on)) = (
+                        crossing(
+                            &mut points,
+                            &mut edges,
+                            &mut made,
+                            &mut swallowed_edges,
+                            &mut known_pcurves,
+                            (*jh, 1),
+                            p1,
+                            q1,
+                        )?,
+                        crossing(
+                            &mut points,
+                            &mut edges,
+                            &mut made,
+                            &mut swallowed_edges,
+                            &mut known_pcurves,
+                            (jn, 0),
+                            p0,
+                            q0,
+                        )?,
+                    ) else {
+                        return Ok(None);
+                    };
                     let Some(wl) = walked(left, kl[0]) else {
                         return Ok(None);
                     };
                     let mut rest: Vec<usize> = kl[1..].to_vec();
                     rest.extend(&ko);
-                    rest.extend([back.0, on.0]);
+                    rest.extend(back);
+                    rest.extend(on);
                     let Some(ring) = chained_ring(&edges, (kl[0], !wl), &rest) else {
                         return Ok(None);
                     };
@@ -1705,10 +1790,10 @@ pub(super) fn assemble_widened(
                             d.min(p - d)
                         })
                     };
-                    let (p, q) = if gap(r.enter.at) <= gap(r.leave.at) {
-                        (r.enter.point, q0)
+                    let (p, q, at_end) = if gap(r.enter.at) <= gap(r.leave.at) {
+                        (r.enter.point, q0, 0)
                     } else {
-                        (r.leave.point, q1)
+                        (r.leave.point, q1, 1)
                     };
                     let (a, z) = (cl.point, co.point);
                     let key_l = piece_key(left, b.edge, a, p, &mut points);
@@ -1716,15 +1801,28 @@ pub(super) fn assemble_widened(
                     let (Some(&kl), Some(&ko)) = (made.get(&key_l), made.get(&key_o)) else {
                         return Ok(None);
                     };
-                    let switch = section(&mut points, &mut edges, &mut made, b, None, p, q)?;
+                    let Some(switch) = crossing(
+                        &mut points,
+                        &mut edges,
+                        &mut made,
+                        &mut swallowed_edges,
+                        &mut known_pcurves,
+                        (runs[0].0, at_end),
+                        p,
+                        q,
+                    )?
+                    else {
+                        return Ok(None);
+                    };
                     let cut = cut_at(b, v, a, z);
                     let capped =
                         section(&mut points, &mut edges, &mut made, b, cut.as_ref(), z, a)?;
                     let Some(wl) = walked(left, kl) else {
                         return Ok(None);
                     };
-                    let Some(ring) = chained_ring(&edges, (kl, !wl), &[ko, switch.0, capped.0])
-                    else {
+                    let mut rest = vec![ko, capped.0];
+                    rest.extend(switch);
+                    let Some(ring) = chained_ring(&edges, (kl, !wl), &rest) else {
                         return Ok(None);
                     };
                     rings.push(ring);
@@ -1760,8 +1858,21 @@ pub(super) fn assemble_widened(
                     };
                     others.push(kk);
                 }
-                for (p, q) in [(run.enter.point, q0), (run.leave.point, q1)] {
-                    others.push(section(&mut points, &mut edges, &mut made, b, None, p, q)?.0);
+                for (end, p, q) in [(0, run.enter.point, q0), (1, run.leave.point, q1)] {
+                    let Some(pieces) = crossing(
+                        &mut points,
+                        &mut edges,
+                        &mut made,
+                        &mut swallowed_edges,
+                        &mut known_pcurves,
+                        (*j, end),
+                        p,
+                        q,
+                    )?
+                    else {
+                        return Ok(None);
+                    };
+                    others.extend(pieces);
                 }
                 let Some(wo) = walked(other, ko[0]) else {
                     return Ok(None);
@@ -2559,12 +2670,13 @@ pub(super) fn assemble_widened(
             e.curve = ogeom_geom::BSplineCurve::new(spline.knots().clone(), control, tol)?.into();
         }
     }
-    let mut sheet = super::curved::build_with_widths(
+    let mut sheet = super::curved::build_with_pcurves(
         model,
         &points.points,
         &edges,
         &built_rings,
         &edge_widths,
+        &known_pcurves,
         tol,
     )?;
     // Each corner of five bevels or more off one plane: the patch through
