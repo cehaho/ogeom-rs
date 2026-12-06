@@ -36,6 +36,15 @@ const RHO: f64 = PIN + ROUND;
 /// vectors: measured at most 9.1e-3 at `d = 1`, beside `X`'s ends.
 const NORMALS: f64 = 1e-2;
 
+/// How far the run's piece's normal may stand off its ball's at `X`'s own
+/// ends, as unit vectors. The exact sweep has no normal there (its fold
+/// starts at `A` and ends at `B`), and the fitted one turns over within a
+/// few ten-thousandths of the run beside them: the piece meets each at the
+/// first place of its surface facing the ball within a cosine of 0.999,
+/// which is `sqrt(2 * (1 - 0.999))` = 4.4722e-2 between unit vectors.
+/// Measured 4.462e-2 to 4.472e-2 at the four.
+const NORMALS_AT_ENDS: f64 = 4.48e-2;
+
 /// The pin on its plate, the plate's edge `d` from the axis, and the foot's
 /// edges.
 fn pin_near_an_edge(model: &mut Model, d: f64) -> (Shape, Vec<Shape>) {
@@ -249,11 +258,14 @@ fn holds_its_balls_and_stands_inside_none(d: f64) {
 /// band's balls to the run's): each point's normal is its ball's, from the
 /// point to its centre; on `X`, where it stands on a ball of each, either's.
 ///
-/// Save at `X`'s own ends, its vertices at `A` and `B`: the run's piece
-/// meets them where its sweep folds (its normal turned back there, or
-/// none at the fold's very end), and they are counted apart. Measured,
-/// the run's piece's normal turned back at those four vertices alone; none
-/// beside them stands more than 9.1e-3 off.
+/// `X`'s own ends, its vertices at `A` and `B`, are read apart. The fitted
+/// surface of the run's piece turns over beside them, not through them, so
+/// their own place on it is on the sheet turned back; the piece's ring was
+/// open in its chart there, `X` ending at that place and the section's arc
+/// at one a ten-thousandth of the run away, and the mesh took the vertex's
+/// normal at the former, opposite its ball's. Each is now one point of
+/// each face meeting there, the band's and the run's, none turned back,
+/// and the run's within [`NORMALS_AT_ENDS`] of its ball's.
 #[test]
 fn the_cut_round_turns_its_normals_with_its_balls() {
     let d = 1.0;
@@ -282,7 +294,8 @@ fn the_cut_round_turns_its_normals_with_its_balls() {
         chord: 1e-5,
         ..ogeom_mesh::Deflection::default()
     };
-    let (mut read, mut at_ends) = (0, 0);
+    let (mut read, mut at_ends, mut turned_back) = (0, 0, 0);
+    let mut worst_at_ends: f64 = 0.0;
     for (f, surface) in faces_on(&model, &built) {
         if !matches!(surface, SurfaceGeometry::Torus(_) | SurfaceGeometry::BSpline(_)) {
             continue;
@@ -292,11 +305,6 @@ fn the_cut_round_turns_its_normals_with_its_balls() {
             if to_crossing(*p) > 0.01 {
                 continue;
             }
-            if ends.iter().any(|e| e.distance(*p) <= 1e-9) {
-                at_ends += 1;
-                continue;
-            }
-            read += 1;
             let centres = nearest_centres(d, *p);
             let nearest = centres
                 .iter()
@@ -307,12 +315,34 @@ fn the_cut_round_turns_its_normals_with_its_balls() {
                 .filter(|c| p.distance(**c) <= nearest + 2e-6)
                 .map(|c| (*n - (*c - *p) / ROUND).magnitude())
                 .fold(f64::INFINITY, f64::min);
+            if ends.iter().any(|e| e.distance(*p) <= 1e-9) {
+                // The crossing's ball is the band's last and the run's
+                // first: one centre for both faces there.
+                at_ends += 1;
+                if n.dot((centres[1] - *p) / ROUND) < 0.0 {
+                    turned_back += 1;
+                }
+                let most = if matches!(surface, SurfaceGeometry::BSpline(_)) {
+                    worst_at_ends = worst_at_ends.max(off);
+                    NORMALS_AT_ENDS
+                } else {
+                    NORMALS
+                };
+                assert!(off <= most, "{p:?}, X's end: its normal {n:?} stands {off:e} off its ball's");
+                continue;
+            }
+            read += 1;
             assert!(off <= NORMALS, "{p:?}: its normal {n:?} stands {off:e} off its ball's");
         }
     }
     assert!(read > 500, "{read} points read");
-    // Each end in the three faces meeting there.
-    assert!(at_ends <= 3 * ends.len(), "{at_ends} points at X's ends");
+    // Each end once in each of the two faces meeting there: one place in
+    // each chart, the ring closed through it.
+    assert_eq!(at_ends, 2 * ends.len(), "{at_ends} points at X's ends");
+    assert_eq!(turned_back, 0, "{turned_back} normals turned back at X's ends");
+    // The bar is the engine's, met, not a slack: the run's piece stands at
+    // it at one end at least.
+    assert!(worst_at_ends > 4.4e-2, "{worst_at_ends:e} at most at X's ends");
 }
 
 /// Folded too slightly for the cut to be read (`r k` = 1.00012 at

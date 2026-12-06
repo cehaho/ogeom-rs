@@ -1712,6 +1712,26 @@ pub(super) fn assemble_widened(
                     swallowed_edges.insert((j, end), k);
                     known_pcurves.push((k, b.surface.clone(), on_band));
                     known_pcurves.push((k, rolled[j].run.surface.clone(), x.on_run.clone()));
+                    // The section's two pieces beside it, on the run's
+                    // surface: each ends where `X` does there, one place
+                    // in the chart for the vertex they share, on the sheet
+                    // facing the balls (a projection could land either of
+                    // them on the sheet turned back, and leave the ring
+                    // open in the chart).
+                    for piece in [to_b, from_a] {
+                        let Some(on_run) = super::seats::arc_on_run(
+                            &rolled[j].run,
+                            end,
+                            &edges[piece].curve,
+                            edges[piece].range,
+                            rolled_edge_width(tol),
+                            tol,
+                        )?
+                        else {
+                            ogeom_core::ogeom_bail!(Construction, "{}", folds());
+                        };
+                        known_pcurves.push((piece, rolled[j].run.surface.clone(), on_run));
+                    }
                     k
                 };
                 Ok(Some(vec![to_b, k, from_a]))
