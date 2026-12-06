@@ -93,6 +93,7 @@ mod rolling_curved;
 mod round_end_reach;
 mod round_entries;
 mod rounded_corner_booleans;
+mod seat_under_round;
 mod setback;
 mod signed_corner_beside_bevel;
 mod switch_over;
