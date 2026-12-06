@@ -1444,6 +1444,7 @@ pub(super) fn assemble_widened(
                                 continue;
                             }
                             Some(Fate::Replace(c)) => {
+                                let key = Key::Taken(owner, *e, ia.min(iz), ia.max(iz));
                                 let k = if let Some(k) = made.get(&key) {
                                     *k
                                 } else {
@@ -1629,16 +1630,26 @@ pub(super) fn assemble_widened(
                 let (i, j) = (points.index(a), points.index(z));
                 Key::Piece(owner, edge, i.min(j), i.max(j))
             };
-            // The pieces of face `fi`'s contact from `a` to `z`: one, or
-            // two where the face's corner at a closed rim's vertex cuts it
-            // between.
+            // The pieces of face `fi`'s contact from `a` to `z`, its own or
+            // (`taken`) those of the run's contact that takes it over: one,
+            // or two where the face's corner at a closed rim's vertex cuts
+            // it between.
             let contact_pieces = |fi: usize,
+                                  taken: bool,
                                   a: Point,
                                   z: Point,
                                   points: &mut Points,
                                   made: &FastMap<Key, usize>|
              -> OgeomResult<Option<Vec<usize>>> {
-                if let Some(&k) = made.get(&piece_key(fi, b.edge, a, z, points)) {
+                let key = |a: Point, z: Point, points: &mut Points| {
+                    let (i, j) = (points.index(a), points.index(z));
+                    if taken {
+                        Key::Taken(fi, b.edge, i.min(j), i.max(j))
+                    } else {
+                        Key::Piece(fi, b.edge, i.min(j), i.max(j))
+                    }
+                };
+                if let Some(&k) = made.get(&key(a, z, points)) {
                     return Ok(Some(vec![k]));
                 }
                 if !closed {
@@ -1650,8 +1661,8 @@ pub(super) fn assemble_widened(
                         continue;
                     };
                     if let (Some(&k0), Some(&k1)) = (
-                        made.get(&piece_key(fi, b.edge, a, c.point, points)),
-                        made.get(&piece_key(fi, b.edge, c.point, z, points)),
+                        made.get(&key(a, c.point, points)),
+                        made.get(&key(c.point, z, points)),
                     ) {
                         return Ok(Some(vec![k0, k1]));
                     }
@@ -1748,8 +1759,8 @@ pub(super) fn assemble_widened(
                     };
                     let (p1, p0) = (here.leave.point, next.enter.point);
                     let (Some(kl), Some(ko)) = (
-                        contact_pieces(left, p1, p0, &mut points, &made)?,
-                        contact_pieces(other, q1, q0, &mut points, &made)?,
+                        contact_pieces(left, false, p1, p0, &mut points, &made)?,
+                        contact_pieces(other, false, q1, q0, &mut points, &made)?,
                     ) else {
                         return Ok(None);
                     };
@@ -1859,7 +1870,7 @@ pub(super) fn assemble_widened(
                 let (Some(&q0), Some(&q1)) = (run.run.feet.first(), run.run.feet.last()) else {
                     return Ok(None);
                 };
-                let Some(ko) = contact_pieces(other, q0, q1, &mut points, &made)? else {
+                let Some(ko) = contact_pieces(other, true, q0, q1, &mut points, &made)? else {
                     return Ok(None);
                 };
                 let mut stops = vec![run.enter.point];
