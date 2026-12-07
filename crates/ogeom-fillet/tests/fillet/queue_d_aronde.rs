@@ -21,6 +21,8 @@ use ogeom_geom::SurfaceGeometry;
 use ogeom_math::{Direction, Frame, Point};
 use ogeom_topo::{Model, Shape, ShapeType, explore_unique};
 
+use crate::on_faces::OnFaces;
+
 const T: Tolerances = Tolerances::millimetres();
 
 /// The pin's radius.
@@ -31,6 +33,41 @@ const ROUND: f64 = 1.4;
 
 /// The contact's radius on the plate, and the radius the centre runs at.
 const RHO: f64 = PIN + ROUND;
+
+/// How far a point of an exact ball's arc may stand off the round:
+/// measured at most 3.4e-6 (3.2e-6 where the run is cut), on the run's
+/// piece a sixty-fourth of the arc from either end. The piece is fitted
+/// through seventeen points of each arc, a sixteenth apart, and holds
+/// those within 6e-7; it passes them on knots each the mean of three of
+/// their parameters, which leaves the span at each end of the arc twice as
+/// long as the others, and it strays most there. The engine's own bar for
+/// that fit is 2e-5.
+const ON_ITS_BALLS: f64 = 4e-6;
+
+/// [`ON_ITS_BALLS`] for the run nearest folding that is not cut
+/// (`r k` = 0.9997 at `d = 1.070`): measured 4.9e-6, beside its crossings.
+const ON_ITS_BALLS_NEAR_FOLDING: f64 = 6e-6;
+
+/// The fractions of each ball's arc, from the pin to its other touch, the
+/// round is read at: the thirty-seconds, which fall at and midway between
+/// the seventeen points the run's piece is fitted through, and the
+/// sixty-fourths within a sixteenth of either end, where it strays most.
+fn along_an_arc() -> Vec<f64> {
+    (0..=64)
+        .filter(|j| j % 2 == 0 || *j < 4 || *j > 60)
+        .map(|j| f64::from(j) / 64.0)
+        .collect()
+}
+
+/// How far past a crossing, along the run's azimuth, the exact arcs are
+/// read from: the cut reaches 0.0402 there at `d = 1` (less nearer the
+/// fold's least), and the arcs short of that are swallowed in part.
+const PAST_THE_CUT: f64 = 0.041;
+
+/// How far either side of a crossing, in azimuth, the exact arcs of a run
+/// not cut are read too: within the thousandth of the crossing's arc the
+/// whole result leaves to the edge there, and just past it.
+const BESIDE_A_CROSSING: [f64; 6] = [-3e-3, -1e-3, -3e-4, 3e-4, 1e-3, 3e-3];
 
 /// How far a normal of the round may stand off its ball's, as unit
 /// vectors: measured at most 9.1e-3 at `d = 1`, beside `X`'s ends.
@@ -84,6 +121,22 @@ fn resting(d: f64, phi: f64) -> (Point, Point, Point) {
         Point::new(RHO * c, RHO * s, z),
         Point::new(PIN * c, PIN * s, z),
         Point::new(RHO * c, d, 0.0),
+    )
+}
+
+/// The exact ball of the round at azimuth `phi`: resting on the edge
+/// between the crossings, on the plate off them. Its centre, its foot on
+/// the pin and its other touch.
+fn ball(d: f64, phi: f64) -> (Point, Point, Point) {
+    let first = (d / RHO).asin();
+    if (first..=core::f64::consts::PI - first).contains(&phi) {
+        return resting(d, phi);
+    }
+    let (s, c) = phi.sin_cos();
+    (
+        Point::new(RHO * c, RHO * s, ROUND),
+        Point::new(PIN * c, PIN * s, ROUND),
+        Point::new(RHO * c, RHO * s, 0.0),
     )
 }
 
@@ -175,8 +228,9 @@ fn a_rolling_ball_whose_sweep_folds_is_cut_where_the_band_swallows_it() {
 
 /// At `d = 1` the torus and the run's piece meet at each crossing along
 /// three edges (the arc to `B`, the cut `X`, the arc from `A`); past the
-/// cut the result holds the exact balls' arcs within 2e-6; and no point of
-/// the round near the crossings stands inside a ball by more than that.
+/// cut the result holds the exact balls' arcs within [`ON_ITS_BALLS`]; and
+/// no point of the round near the crossings stands inside a ball by more
+/// than that.
 #[test]
 fn the_cut_round_holds_its_balls_and_stands_inside_none() {
     for d in [1.0, 1.068] {
@@ -215,18 +269,27 @@ fn holds_its_balls_and_stands_inside_none(d: f64) {
         .iter()
         .filter(|e| on_runs.iter().any(|x| x.is_same(e)))
         .collect();
-    // Past the cut (it reaches 0.0402 along the run's azimuth at `d = 1`,
-    // less nearer the fold's least), the exact arcs.
+    // Past the cut, the exact arcs. A point the whole result reads off
+    // them is read on the run's own faces: beside `X` and the crossings
+    // its foot stands within the band left to the edges, and at a few
+    // places (106 of 13,000 read at `d = 1`, 7e-3 to 2.2e-2 off) it
+    // is not found on the face at all.
     let first = (d / RHO).asin();
     let last = core::f64::consts::PI - first;
     let near = ogeom_algo::PointDistance::of(&model, &built, T).unwrap();
+    let on_runs_faces = OnFaces::of(&model, &runs, T);
     for k in 0..=30 {
-        let phi = 0.05 + first + (last - first - 0.1) * f64::from(k) / 30.0;
+        let phi = PAST_THE_CUT
+            + first
+            + (last - first - 2.0 * PAST_THE_CUT) * f64::from(k) / 30.0;
         let (c, a, b) = resting(d, phi);
-        for j in 0..=16 {
-            let p = on_arc(c, a, b, f64::from(j) / 16.0);
-            let off = near.nearest(p, T).unwrap().0;
-            assert!(off <= 2e-6, "d {d}, phi {phi}, u {}: {off:e} off", f64::from(j) / 16.0);
+        for u in along_an_arc() {
+            let p = on_arc(c, a, b, u);
+            let mut off = near.nearest(p, T).unwrap().0;
+            if off > ON_ITS_BALLS {
+                off = off.min(on_runs_faces.off(p, T));
+            }
+            assert!(off <= ON_ITS_BALLS, "d {d}, phi {phi}, u {u}: {off:e} off");
         }
     }
     // The round's points about the crossings, none inside a ball.
@@ -365,6 +428,14 @@ fn a_fold_too_slight_to_cut_is_refused_by_name() {
 /// The same pin a little farther from the edge: the centre turns no
 /// tighter than the radius (from `d = 1.0696`), and the round is built as
 /// before.
+///
+/// Not cut, it holds its exact balls' arcs from one crossing to the other
+/// and through both: on each crossing's own ball, where the torus hands
+/// over to the run's piece, and within [`BESIDE_A_CROSSING`] either side.
+/// Within a thousandth of the crossing's arc the whole result leaves a
+/// point's foot to that edge and reads the edge's distance (up to 9.9e-4
+/// at `d = 1.2`, the same at `d = 1.6`): those are read on the round's own
+/// faces, and stand on them as near as any other.
 #[test]
 fn a_rolling_ball_turning_no_tighter_than_its_radius_is_built() {
     for d in [1.070, 1.1, 1.2] {
@@ -375,5 +446,42 @@ fn a_rolling_ball_turning_no_tighter_than_its_radius_is_built() {
         .build(&mut model, &solid, T).unwrap();
         let check = ogeom_algo::check(&model, &built.shape, T).unwrap();
         assert!(check.is_valid(), "d {d}: {:?}", check.problems);
+        let faces = faces_on(&model, &built.shape);
+        let rounds: Vec<&Shape> = faces
+            .iter()
+            .filter(|(_, s)| matches!(s, SurfaceGeometry::Torus(_) | SurfaceGeometry::BSpline(_)))
+            .map(|(f, _)| f)
+            .collect();
+        let on_the_round = OnFaces::of(&model, &rounds, T);
+        let near = ogeom_algo::PointDistance::of(&model, &built.shape, T).unwrap();
+        let first = (d / RHO).asin();
+        let last = core::f64::consts::PI - first;
+        let mut azimuths: Vec<f64> = (0..=10)
+            .map(|k| first + (last - first) * f64::from(k) / 10.0)
+            .collect();
+        for at in [first, last] {
+            azimuths.extend(BESIDE_A_CROSSING.map(|beside| at + beside));
+        }
+        let most = if d < 1.1 {
+            ON_ITS_BALLS_NEAR_FOLDING
+        } else {
+            ON_ITS_BALLS
+        };
+        let mut on_faces = 0_usize;
+        for phi in azimuths {
+            let (c, a, b) = ball(d, phi);
+            for u in along_an_arc() {
+                let p = on_arc(c, a, b, u);
+                let mut off = near.nearest(p, T).unwrap().0;
+                if off > most {
+                    on_faces += 1;
+                    off = off.min(on_the_round.off(p, T));
+                }
+                assert!(off <= most, "d {d}, phi {phi}, u {u}: {off:e} off");
+            }
+        }
+        // The band is met: without the faces' own reading the crossings
+        // would not be read at all.
+        assert!(on_faces > 0, "d {d}: no point read on the round's own faces");
     }
 }

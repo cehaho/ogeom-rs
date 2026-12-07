@@ -29,6 +29,8 @@ use ogeom_geom::{CircleCurve, Curve, LineCurve, PlaneSurface, SurfaceGeometry};
 use ogeom_math::{Circle, Direction, Frame, Plane, Point, Vector};
 use ogeom_topo::{Model, Shape, ShapeType, explore_unique};
 
+use crate::on_faces::OnFaces;
+
 const T: Tolerances = Tolerances::millimetres();
 
 /// The pin's radius.
@@ -56,24 +58,34 @@ const THICK: f64 = 2.0;
 const TALL: f64 = 5.0;
 
 /// How far a point of an exact ball's arc may stand off the round, and a
-/// point of the round off its ball: measured at most 3.1e-6, on the run's
-/// piece 0.03 of the arc from either end, between the points the piece is
-/// fitted through across its arcs (at those, a sixteenth apart, 9.4e-8).
-/// The engine's own bar for that fit is 2e-5.
-const ON_ITS_BALLS: f64 = 5e-6;
+/// point of the round off its ball: measured at most 3.4e-6 and 3.3e-6, on
+/// the run's piece a sixty-fourth of the arc from either end. The piece is
+/// fitted through seventeen points of each arc, a sixteenth apart, and
+/// holds those within 9.4e-8; it passes them on knots each the mean of
+/// three of their parameters, which leaves the span at each end of the arc
+/// twice as long as the others, and it strays most there. The engine's own
+/// bar for that fit is 2e-5.
+const ON_ITS_BALLS: f64 = 4e-6;
 
-/// Where along each ball's arc, from the pin to its other touch, the round
-/// is read: the ends, beside them where the run's piece strays most, and
-/// between.
-const ALONG_AN_ARC: [f64; 7] = [0.0, 0.03, 0.25, 0.5, 0.75, 0.97, 1.0];
+/// The fractions of each ball's arc, from the pin to its other touch, the
+/// round is read at: the thirty-seconds, which fall at and midway between
+/// the seventeen points the run's piece is fitted through, and the
+/// sixty-fourths within a sixteenth of either end, where it strays most.
+fn along_an_arc() -> Vec<f64> {
+    (0..=64)
+        .filter(|j| j % 2 == 0 || *j < 4 || *j > 60)
+        .map(|j| f64::from(j) / 64.0)
+        .collect()
+}
 
 /// How far a normal of the round may stand off its ball's, as unit
-/// vectors: measured at most 1.6e-4.
+/// vectors: measured at most 2.9e-4, at the crossings (1.6e-4 off them).
 const NORMALS: f64 = 5e-4;
 
-/// How near a crossing, in azimuth, the round is not read against its
-/// balls: where the torus hands over to the run's piece.
-const BESIDE_A_CROSSING: f64 = 0.05;
+/// How far either side of a crossing, in azimuth, the exact arcs are read
+/// too: on the crossing's own ball, and within the thousandth of its arc
+/// the whole result leaves to the edge there.
+const BESIDE_A_CROSSING: [f64; 5] = [-3e-3, -1e-3, 0.0, 1e-3, 3e-3];
 
 fn at(x: f64, y: f64, z: f64) -> Frame {
     Frame::new(Point::new(x, y, z), Direction::Z, Direction::X, T).unwrap()
@@ -268,17 +280,10 @@ fn on_arc(centre: Point, a: Point, b: Point, u: f64) -> Point {
     centre + (p * theta.cos() + axis.cross(p) * theta.sin()) * ROUND
 }
 
-/// How far the azimuth `phi` stands from the nearer of the two where the
-/// contact crosses the rib's sides.
-fn to_a_crossing(phi: f64) -> f64 {
+/// The two azimuths where the contact crosses the rib's sides.
+fn crossings() -> [f64; 2] {
     let leaves = -(HALF / RHO).acos();
     [leaves, -PI - leaves]
-        .iter()
-        .map(|c| {
-            let d = (phi - c).rem_euclid(TAU);
-            d.min(TAU - d)
-        })
-        .fold(f64::INFINITY, f64::min)
 }
 
 /// The centre nearest `p` of the round's balls: sampled round the pin, then
@@ -364,9 +369,12 @@ fn a_ball_rolling_round_a_rib_s_end_rests_on_the_edge_under_its_round() {
             1,
             "seam {seam:?}: one piece over the three edges"
         );
-        // The exact arcs, round the whole pin but beside the crossings, and
-        // at the joints of the outline (the contact at `y = END`) and a
-        // thousandth either side.
+        // The exact arcs, round the whole pin, at the joints of the
+        // outline (the contact at `y = END`) and a thousandth either side,
+        // and at the crossings and beside them. A point the whole result
+        // reads off them is read on the round's own faces: within a
+        // thousandth of a crossing's arc its foot stands in the band left
+        // to the edge, and the edge is that far.
         let joint = (END / RHO).asin();
         let mut azimuths: Vec<f64> = (0..36)
             .map(|k| (f64::from(k) + 0.5) * TAU / 36.0)
@@ -374,19 +382,28 @@ fn a_ball_rolling_round_a_rib_s_end_rests_on_the_edge_under_its_round() {
         for at in [joint, PI - joint] {
             azimuths.extend([at - 1e-3, at, at + 1e-3]);
         }
+        for at in crossings() {
+            azimuths.extend(BESIDE_A_CROSSING.map(|beside| at + beside));
+        }
         let near = ogeom_algo::PointDistance::of(&model, &built, T).unwrap();
+        let rounds: Vec<&Shape> = faces
+            .iter()
+            .filter(|(_, s)| {
+                matches!(s, SurfaceGeometry::Torus(_) | SurfaceGeometry::BSpline(_))
+            })
+            .map(|(f, _)| f)
+            .collect();
+        let on_the_round = OnFaces::of(&model, &rounds, T);
         let mut read = [0_usize; 3];
         for phi in azimuths {
-            if to_a_crossing(phi) < BESIDE_A_CROSSING {
-                continue;
-            }
             let (centre, on_pin, touch, seat) = ball(phi);
             read[seat as usize] += 1;
-            for u in ALONG_AN_ARC {
-                let off = near
-                    .nearest(on_arc(centre, on_pin, touch, u), T)
-                    .unwrap()
-                    .0;
+            for u in along_an_arc() {
+                let p = on_arc(centre, on_pin, touch, u);
+                let mut off = near.nearest(p, T).unwrap().0;
+                if off > ON_ITS_BALLS {
+                    off = off.min(on_the_round.off(p, T));
+                }
                 assert!(
                     off <= ON_ITS_BALLS,
                     "seam {seam:?}, phi {phi}, u {u}, on {seat:?}: {off:e} off"
@@ -397,9 +414,8 @@ fn a_ball_rolling_round_a_rib_s_end_rests_on_the_edge_under_its_round() {
             read.iter().all(|n| *n >= 6),
             "seam {seam:?}: {read:?} balls read on the top, a side, the end"
         );
-        // The round's own points, but those of the balls beside the
-        // crossings: each a radius from its ball's centre, its normal from
-        // the point to that centre.
+        // The round's own points: each a radius from its ball's centre,
+        // its normal from the point to that centre.
         let deflection = ogeom_mesh::Deflection {
             chord: 1e-3,
             ..ogeom_mesh::Deflection::default()
@@ -415,9 +431,6 @@ fn a_ball_rolling_round_a_rib_s_end_rests_on_the_edge_under_its_round() {
             let mesh = ogeom_mesh::triangulate_face(&model, f, deflection, T).unwrap();
             for (p, n) in mesh.positions.iter().zip(&mesh.normals) {
                 let centre = nearest_centre(*p);
-                if to_a_crossing(centre.y.atan2(centre.x)) < BESIDE_A_CROSSING {
-                    continue;
-                }
                 let gap = p.distance(centre) - ROUND;
                 assert!(
                     gap.abs() <= ON_ITS_BALLS,

@@ -4,6 +4,9 @@
 #[path = "../support/cpu_time.rs"]
 #[allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 mod cpu_time;
+#[path = "../support/on_faces.rs"]
+#[allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
+mod on_faces;
 #[path = "../support/swept.rs"]
 #[allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 mod swept;
