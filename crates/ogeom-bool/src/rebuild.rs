@@ -84,32 +84,33 @@ impl Rebuild<'_> {
             (0..self.junctions.len()).filter(inside).min_by(nearest)
         };
         if let Some(slot) = first {
-            let junction = self.junctions[slot].0;
+            let (at, reach, onto_vertex) = {
+                let j = &self.junctions[slot].0;
+                (j.at, j.reach, j.onto_vertex)
+            };
             let shape = match &self.junctions[slot].1 {
                 Some(shape) => shape.clone(),
                 None => {
-                    let shape = make_vertex(self.model, junction.at).shape;
+                    let shape = make_vertex(self.model, at).shape;
                     self.junctions[slot].1 = Some(shape.clone());
-                    self.remember(junction.at, &shape);
+                    self.remember(at, &shape);
                     shape
                 }
             };
             self.near = near;
-            if junction.onto_vertex {
+            if onto_vertex {
                 self.onto_vertex.insert(shape.node());
             }
             // The junction owns its span, and an end welded in from the rim
             // widens it by what it actually sat off by, as any weld does.
-            let gap = junction.at.distance(p);
+            let gap = at.distance(p);
             if let Some(node) = self.model.node_mut(&shape)
                 && let ogeom_topo::NodeData::Vertex(data) = node.data_mut()
             {
                 // A confusion of slack past the measured gap: an edge built
                 // against this vertex measures the same gap through its own
                 // rounding, and a tolerance equal to it fails by an ulp.
-                data.tolerance = data
-                    .tolerance
-                    .widen_to(junction.reach.max(gap) + tol.confusion());
+                data.tolerance = data.tolerance.widen_to(reach.max(gap) + tol.confusion());
             }
             self.note_tolerance(&shape);
             return shape;
@@ -1502,7 +1503,7 @@ pub(crate) fn rebuilt_pieces(
         near: Vec::new(),
         widest: 0.0,
         weld,
-        junctions: fused.junctions.iter().map(|j| (*j, None)).collect(),
+        junctions: fused.junctions.iter().map(|j| (j.clone(), None)).collect(),
         junction_bins,
         junction_reach,
         onto_vertex: ogeom_core::FastSet::default(),

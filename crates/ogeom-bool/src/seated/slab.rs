@@ -598,6 +598,7 @@ impl Junctions {
                         onto_vertex: false,
                         vertex: None,
                         found: 0.0,
+                        joined: Vec::new(),
                     });
                 }
             }

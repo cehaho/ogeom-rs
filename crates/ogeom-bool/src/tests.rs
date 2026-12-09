@@ -24,6 +24,7 @@ fn two_stated_vertices_are_never_merged_into_one_junction() {
         onto_vertex: false,
         vertex: Some(StatedVertex::new(vertex, at, reach)),
         found: reach,
+        joined: Vec::new(),
     };
     let mut junctions = vec![
         stated(a, 1.231e-2, va),
@@ -38,6 +39,7 @@ fn two_stated_vertices_are_never_merged_into_one_junction() {
         onto_vertex: false,
         vertex: None,
         found: 0.0,
+        joined: Vec::new(),
     });
     // A third vertex a tenth of a micron off the first, within its
     // radius, tight: two names for one point, merged into the first,
@@ -79,6 +81,7 @@ fn a_crossing_beyond_a_vertex_s_radius_is_welded_between_the_two() {
             onto_vertex: false,
             vertex: Some(StatedVertex::new(vertex, a, 0.017)),
             found: 0.017,
+            joined: Vec::new(),
         },
         Junction {
             at: crossing,
@@ -86,18 +89,19 @@ fn a_crossing_beyond_a_vertex_s_radius_is_welded_between_the_two() {
             onto_vertex: false,
             vertex: None,
             found: 0.0,
+            joined: Vec::new(),
         },
     ];
     let merged = merge_junctions(junctions);
     assert_eq!(merged.len(), 1, "{merged:?}");
-    let j = merged[0];
+    let j = &merged[0];
     // Centre and reach are sums of the inputs: rounding only.
     assert!(j.at.distance(a.midpoint(crossing)) < 1e-12, "{j:?}");
     assert!((j.reach - 0.044).abs() < 1e-12, "{j:?}");
     let v = j.vertex.unwrap();
     assert_eq!((v.key, v.at, v.radius), (vertex, a, 0.017));
-    // The crossing's ball, reaching 0.054 from the vertex.
-    assert!((v.claim - 0.054).abs() < 1e-12, "{v:?}");
+    // The vertex's ball and the crossing's, as each states it.
+    assert_eq!(j.joined, [(a, 0.017), (crossing, 0.034)], "{j:?}");
 }
 
 /// A junction stating `vertex` at `at`, as the seeding makes one.
@@ -108,6 +112,7 @@ fn stated_junction(at: Point, radius: f64, vertex: EdgeKey) -> Junction {
         onto_vertex: false,
         vertex: Some(StatedVertex::new(vertex, at, radius)),
         found: radius,
+        joined: Vec::new(),
     }
 }
 
@@ -134,6 +139,7 @@ fn a_crossing_overlapping_two_vertices_joins_the_one_it_overlaps_deeper() {
                 onto_vertex: false,
                 vertex: None,
                 found: 0.0,
+                joined: Vec::new(),
             },
         ];
         let merged = merge_junctions(junctions);
@@ -177,6 +183,7 @@ fn a_crossing_holding_two_vertices_welds_them_in_one_merge() {
             onto_vertex: false,
             vertex: None,
             found: 0.0,
+            joined: Vec::new(),
         },
     ];
     let once = merge_junctions(junctions);
@@ -193,8 +200,8 @@ fn a_crossing_holding_two_vertices_welds_them_in_one_merge() {
 /// and a second vertex of radius 1e-3 at 3.2e-3. The crossing joins the
 /// first vertex, which it overlaps deeper; beyond the vertex's radius, the
 /// two are welded at their centroid, 0.75e-3 along, reaching 1.75e-3. The
-/// group claims 2.5e-3 about the first vertex, short of the second: the
-/// two vertices stay apart. Merged again, the welded junction still
+/// group claims the two balls, reaching 2.5e-3 along, short of the second:
+/// the two vertices stay apart. Merged again, the welded junction still
 /// stands for the first vertex and claims as far, so the second, whose
 /// ball its reach now overlaps, still stays apart.
 #[test]
@@ -212,12 +219,13 @@ fn a_group_welded_off_its_vertex_keeps_the_vertex_s_claim_in_the_next_merge() {
             onto_vertex: false,
             vertex: None,
             found: 0.0,
+            joined: Vec::new(),
         },
     ];
     let once = merge_junctions(junctions);
     assert_eq!(once.len(), 2, "{once:?}");
     let welded = once.iter().find(|j| j.at != b).unwrap();
-    // Centre, reach and claim are sums of the inputs: rounding only.
+    // Centre and reach are sums of the inputs: rounding only.
     assert!(
         welded.at.distance(Point::new(0.75e-3, 0.0, 0.0)) < 1e-15,
         "{welded:?}"
@@ -225,7 +233,11 @@ fn a_group_welded_off_its_vertex_keeps_the_vertex_s_claim_in_the_next_merge() {
     assert!((welded.reach - 1.75e-3).abs() < 1e-15, "{welded:?}");
     let v = welded.vertex.unwrap();
     assert_eq!((v.key, v.at, v.radius), (va, a, 1e-3));
-    assert!((v.claim - 2.5e-3).abs() < 1e-15, "{v:?}");
+    assert_eq!(
+        welded.joined,
+        [(a, 1e-3), (Point::new(1.5e-3, 0.0, 0.0), 1e-3)],
+        "{welded:?}"
+    );
     let twice = merge_junctions(once.clone());
     assert_eq!(twice.len(), 2, "{twice:?}");
     for (x, y) in once.iter().zip(&twice) {
@@ -256,6 +268,51 @@ fn two_vertices_whose_balls_overlap_but_hold_neither_stay_two() {
             (j.at, j.reach, j.vertex.map(|v| v.key)),
             (at, 1e-5, Some(key))
         );
+    }
+}
+
+/// Two vertices of radius 1e-5, 1.5e-5 apart along x, and a section
+/// crossing 1e-5 off the first across x, reaching 0.6e-5. The crossing
+/// joins the first vertex, whose ball it overlaps; the second overlaps the
+/// first's ball but lies in neither ball joined to it (1.5e-5 from the
+/// first, 1.8e-5 from the crossing), so the two vertices stay apart. A
+/// group claims the points its balls hold, not every point as far from
+/// its vertex as some ball reaches: 1.6e-5 about the first would hold the
+/// second. Merging the result again keeps them apart: the welded
+/// junction's ball, centred on the first vertex and reaching the
+/// crossing's far side, is how far its ends lie, not what it claims.
+#[test]
+fn a_crossing_beside_a_vertex_claims_only_its_own_ball() {
+    let mut model = Model::new();
+    let (a, b) = (Point::new(0.0, 0.0, 0.0), Point::new(1.5e-5, 0.0, 0.0));
+    let crossing = Point::new(0.0, 1e-5, 0.0);
+    let va = EdgeKey::of(&ogeom_algo::make_vertex(&mut model, a).shape);
+    let vb = EdgeKey::of(&ogeom_algo::make_vertex(&mut model, b).shape);
+    let junctions = vec![
+        stated_junction(a, 1e-5, va),
+        stated_junction(b, 1e-5, vb),
+        Junction {
+            at: crossing,
+            reach: 0.6e-5,
+            onto_vertex: false,
+            vertex: None,
+            found: 0.0,
+            joined: Vec::new(),
+        },
+    ];
+    let once = merge_junctions(junctions);
+    assert_eq!(once.len(), 2, "{once:?}");
+    let second = once.iter().find(|j| j.at == b).unwrap();
+    assert_eq!(
+        (second.reach, second.vertex.as_ref().map(|v| v.key)),
+        (1e-5, Some(vb))
+    );
+    let first = once.iter().find(|j| j.at != b).unwrap();
+    assert_eq!(first.vertex.as_ref().map(|v| v.key), Some(va), "{first:?}");
+    let twice = merge_junctions(once.clone());
+    assert_eq!(twice.len(), 2, "{twice:?}");
+    for (x, y) in once.iter().zip(&twice) {
+        assert_eq!((x.at, x.reach, &x.vertex), (y.at, y.reach, &y.vertex));
     }
 }
 

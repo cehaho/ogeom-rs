@@ -228,6 +228,7 @@ pub(crate) fn general_fuse_as(
                             vertex: vertex
                                 .map(|key| crate::pieces::StatedVertex::new(key, at, radius)),
                             found: radius,
+                            joined: Vec::new(),
                         });
                     }
                 }
@@ -1224,6 +1225,7 @@ pub(crate) fn general_fuse_as(
                         onto_vertex: false,
                         vertex: None,
                         found: 0.0,
+                        joined: Vec::new(),
                     });
                 }
             }
@@ -1598,6 +1600,7 @@ pub(crate) fn general_fuse_as(
                         onto_vertex: false,
                         vertex: None,
                         found: 0.0,
+                        joined: Vec::new(),
                     });
                 }
             }
@@ -1655,6 +1658,7 @@ pub(crate) fn general_fuse_as(
                         onto_vertex: false,
                         vertex: None,
                         found: 0.0,
+                        joined: Vec::new(),
                     });
                 }
                 for (i, st) in strands.iter_mut().enumerate() {

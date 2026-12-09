@@ -1477,6 +1477,7 @@ pub(crate) fn fill(
                                                 onto_vertex: true,
                                                 vertex: None,
                                                 found: 0.0,
+                                                joined: Vec::new(),
                                             });
                                         }
                                     }
@@ -1786,6 +1787,7 @@ pub(crate) fn fill(
                                             onto_vertex: false,
                                             vertex: None,
                                             found: 0.0,
+                                            joined: Vec::new(),
                                         });
                                     }
                                 }
