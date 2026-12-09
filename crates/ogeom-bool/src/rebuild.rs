@@ -63,18 +63,13 @@ impl Rebuild<'_> {
             let j = &self.junctions[*slot].0;
             j.at.distance(p) <= j.reach + slack
         };
-        // Of the junctions holding the point, one it stands inside without
-        // the slack, then the one whose centre is nearest, whatever order
-        // the bins list them in: a wide merged ball does not take the ends
-        // a vertex beside it owns.
+        // Of the junctions holding the point, the first by its weld rank,
+        // whatever order the bins list them in: a wide merged ball does not
+        // take the ends a vertex beside it owns.
         let nearest = |x: &usize, y: &usize| {
-            let depth = |s: &usize| {
-                let j = &self.junctions[*s].0;
-                let g = j.at.distance(p);
-                ((g - j.reach).max(0.0), g)
-            };
-            depth(x)
-                .partial_cmp(&depth(y))
+            let rank = |s: &usize| self.junctions[*s].0.weld_rank(p);
+            rank(x)
+                .partial_cmp(&rank(y))
                 .unwrap_or(core::cmp::Ordering::Equal)
         };
         let mut near = core::mem::take(&mut self.near);

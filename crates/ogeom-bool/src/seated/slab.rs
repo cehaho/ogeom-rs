@@ -521,11 +521,13 @@ pub(super) fn slab_cut(
 type Holes = FastMap<ogeom_topo::SameKey, std::sync::Arc<[crate::aside::Hole]>>;
 
 /// The junctions the general fuse makes at the vertices of the faces it
-/// gathers: each end of each edge it gathers of such a face, as far as its
-/// vertex's tolerance reaches past the confusion distance, where that is
-/// more than ten confusions and no vertex of an edge the gathered faces
-/// share with faces set aside stands within it; merged as the general fuse
-/// merges them. The general fuse records a face whose corner stands at one
+/// gathers, seeded from each end of each edge it gathers of such a face as
+/// the general fuse seeds them (one per vertex, at the vertex, and one per
+/// end its curve stops beyond the vertex's radius), as far as the vertex's
+/// tolerance reaches past the confusion distance, where that is more than
+/// ten confusions and no vertex of an edge the gathered faces share with
+/// faces set aside stands within it; merged as the general fuse merges
+/// them. The general fuse records a face whose corner stands at one
 /// as modified even where it keeps the face whole.
 ///
 /// The edges are the ones the general fuse gathers of each face: each once,
@@ -576,31 +578,30 @@ impl Junctions {
             }
         }
         let mut list = Vec::new();
+        let mut seeded = FastSet::default();
         for edge in each.iter().flatten() {
             let Some((curve, range, _)) = curve_of(model, &edge.oriented(Orientation::Forward))
             else {
                 return Ok(None);
             };
             let (a, b) = (curve.point_at(range.0, tol)?, curve.point_at(range.1, tol)?);
-            let mut ends = [(a, eta), (b, eta)];
+            let mut stated = Vec::with_capacity(2);
             for vertex in model.children_of(edge)? {
                 let Some((at, own)) = vertex_at(model, &vertex) else {
                     return Ok(None);
                 };
-                let k = usize::from(at.distance(b) < at.distance(a));
-                ends[k].1 = ends[k].1.max(own);
+                stated.push((at, own, crate::gather::EdgeKey::of(&vertex)));
             }
-            for (at, radius) in ends {
-                if radius > eta * 10.0 && !kept.iter().any(|p| p.distance(at) <= radius) {
-                    list.push(crate::pieces::Junction {
-                        at,
-                        reach: radius,
-                        onto_vertex: false,
-                        vertex: None,
-                        found: 0.0,
-                        joined: Vec::new(),
-                    });
-                }
+            let ends = crate::gather::EdgeEnds::of((a, b), &stated, eta);
+            for k in 0..2 {
+                crate::pieces::seed_end(
+                    ends.ends[k],
+                    (ends.vertices[k], ends.nodes[k]),
+                    &mut seeded,
+                    eta * 10.0,
+                    |at, radius| kept.iter().any(|p| p.distance(at) <= radius),
+                    &mut list,
+                );
             }
         }
         let members = list.clone();

@@ -198,40 +198,24 @@ pub(crate) fn general_fuse_as(
         // ends stand as three vertices with hairlines between them.
         for e in &face.edges {
             for k in 0..2 {
-                let (end, radius, node) = (e.ends[k].0, e.ends[k].1, e.vertex_nodes[k]);
-                let first = node.is_none_or(|v| seeded.insert(v));
-                let beyond = node.is_some() && end.distance(e.vertices[k]) > radius;
-                let seeds = [Some((e.vertices[k], node)), beyond.then_some((end, None))];
-                for (at, vertex) in seeds.into_iter().flatten() {
-                    if vertex.is_some() && !first {
-                        continue;
-                    }
-                    let mut kept = || {
-                        !kept_points.is_empty()
-                            && if kept_bins.near_into(at, radius, &mut near_kept) {
-                                near_kept
-                                    .iter()
-                                    .any(|&i| kept_points[i].distance(at) <= radius)
-                            } else {
-                                kept_points.iter().any(|p| p.distance(at) <= radius)
-                            }
-                    };
-                    if radius > tol.confusion() * 10.0 && !kept() {
-                        ogeom_core::diag!(
-                            Channel::Wire,
-                            "JUNCTION from vertex at {at:?} radius {radius:.3e}"
-                        );
-                        junctions.push(Junction {
-                            at,
-                            reach: radius,
-                            onto_vertex: false,
-                            vertex: vertex
-                                .map(|key| crate::pieces::StatedVertex::new(key, at, radius)),
-                            found: radius,
-                            joined: Vec::new(),
-                        });
-                    }
-                }
+                let kept = |at: Point, radius: f64| {
+                    !kept_points.is_empty()
+                        && if kept_bins.near_into(at, radius, &mut near_kept) {
+                            near_kept
+                                .iter()
+                                .any(|&i| kept_points[i].distance(at) <= radius)
+                        } else {
+                            kept_points.iter().any(|p| p.distance(at) <= radius)
+                        }
+                };
+                crate::pieces::seed_end(
+                    e.ends[k],
+                    (e.vertices[k], e.vertex_nodes[k]),
+                    &mut seeded,
+                    tol.confusion() * 10.0,
+                    kept,
+                    &mut junctions,
+                );
             }
         }
     }

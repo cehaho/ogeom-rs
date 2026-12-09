@@ -83,8 +83,8 @@ pub(crate) struct Junction {
     /// the vertex claimed then, through every later merge.
     pub(crate) vertex: Option<StatedVertex>,
     /// The widest reach any junction merged into this one was found with,
-    /// before merging: what a merge measures a group's growth against, so
-    /// merging again merges nothing more.
+    /// before merging: what a merge measures a group's growth against, the
+    /// same in the next merge as in this one.
     pub(crate) found: f64,
     /// The balls merged into this junction, each of which says every point
     /// within it is one point: what the junction claims. Empty for a
@@ -212,11 +212,66 @@ pub(crate) fn seams_through_junctions(
     Ok(())
 }
 
+/// Seeds the junctions of one end of an edge, `end` and its radius, whose
+/// vertex stands at `vertex.0` (the end itself where it has none) as node
+/// `vertex.1`: the vertex, once however many edges end on it, at the
+/// vertex and with the end's radius; and the end, as wide and standing for
+/// no vertex, where the curve stops beyond the vertex's radius. Neither is
+/// seeded where the radius is within `floor`, or where `kept` says a
+/// vertex the rebuild keeps stands within the ball.
+pub(crate) fn seed_end(
+    (end, radius): (Point, f64),
+    (vertex_at, node): (Point, Option<EdgeKey>),
+    seeded: &mut ogeom_core::FastSet<EdgeKey>,
+    floor: f64,
+    mut kept: impl FnMut(Point, f64) -> bool,
+    out: &mut Vec<Junction>,
+) {
+    let first = node.is_none_or(|v| seeded.insert(v));
+    let beyond = node.is_some() && end.distance(vertex_at) > radius;
+    let seeds = [Some((vertex_at, node)), beyond.then_some((end, None))];
+    for (at, vertex) in seeds.into_iter().flatten() {
+        if vertex.is_some() && !first {
+            continue;
+        }
+        if radius > floor && !kept(at, radius) {
+            ogeom_core::diag!(
+                Channel::Wire,
+                "JUNCTION from vertex at {at:?} radius {radius:.3e}"
+            );
+            out.push(Junction {
+                at,
+                reach: radius,
+                onto_vertex: false,
+                vertex: vertex.map(|key| StatedVertex::new(key, at, radius)),
+                found: radius,
+                joined: Vec::new(),
+            });
+        }
+    }
+}
+
 impl Junction {
     /// The balls the junction claims: those merged into it, or its own.
     fn balls(&self) -> impl Iterator<Item = (Point, f64)> + '_ {
         let own = self.joined.is_empty().then_some((self.at, self.reach));
         own.into_iter().chain(self.joined.iter().copied())
+    }
+
+    /// Whether one of the junction's balls holds `p`.
+    fn claims(&self, p: Point) -> bool {
+        self.balls().any(|(c, r)| p.distance(c) <= r)
+    }
+
+    /// How `p` ranks this junction among those whose balls reach it, the
+    /// least first: one claiming `p` before one only reaching it, then
+    /// one `p` stands inside before one it stands past by some slack, then
+    /// the one whose centre is nearest. A merged junction's ball reaches
+    /// further than the balls it joined: a point beside it that a vertex's
+    /// own ball holds is that vertex's.
+    pub(crate) fn weld_rank(&self, p: Point) -> (bool, f64, f64) {
+        let gap = self.at.distance(p);
+        (!self.claims(p), (gap - self.reach).max(0.0), gap)
     }
 
     /// Whether the junction stands on the vertex it stands for.
@@ -289,8 +344,9 @@ pub(crate) fn merge_junctions(junctions: Vec<Junction>) -> Vec<Junction> {
     // balls are carried on the merged junction, whether it stands on its
     // vertex or between it and a point beyond, so merging again claims
     // nothing more. Joined deepest overlap first, so a junction
-    // overlapping two vertices joins the one it overlaps deeper, wherever
-    // the two lie: without vertices the groups are the same in any order.
+    // overlapping two vertices, and no other junction, joins the one it
+    // overlaps deeper, wherever the two lie; exact ties go by input order.
+    // Without vertices the groups are the same in any order.
     pairs.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)).then(x.2.cmp(&y.2)));
     let mut vertex_of: Vec<Option<StatedVertex>> = junctions.iter().map(|j| j.vertex).collect();
     let mut members_of: Vec<Vec<usize>> = (0..n).map(|i| vec![i]).collect();

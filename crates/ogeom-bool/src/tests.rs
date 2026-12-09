@@ -316,6 +316,205 @@ fn a_crossing_beside_a_vertex_claims_only_its_own_ball() {
     }
 }
 
+/// A vertex of radius 0.6e-3 at the origin, a crossing 1e-3 above it
+/// reaching 0.6e-3, and a second vertex of radius 1.2e-3 at (2.2e-3,
+/// 0.5e-3). The crossing joins the first vertex, welded between them at
+/// (0, 0.5e-3) and reaching 1.1e-3; the second stays apart. A curve end
+/// at (1.05e-3, 0.5e-3) stands inside both balls, nearer the welded
+/// junction's centre, but only the second vertex's ball holds it: the
+/// welded ball reaches there only as the envelope of the two it joined,
+/// each 1.16e-3 off. The end is the second vertex's.
+#[test]
+fn an_end_a_vertex_s_ball_holds_is_that_vertex_s_beside_a_wider_merged_ball() {
+    let mut model = Model::new();
+    let (a, b) = (Point::new(0.0, 0.0, 0.0), Point::new(2.2e-3, 0.5e-3, 0.0));
+    let va = EdgeKey::of(&ogeom_algo::make_vertex(&mut model, a).shape);
+    let vb = EdgeKey::of(&ogeom_algo::make_vertex(&mut model, b).shape);
+    let merged = merge_junctions(vec![
+        stated_junction(a, 0.6e-3, va),
+        stated_junction(b, 1.2e-3, vb),
+        Junction {
+            at: Point::new(0.0, 1e-3, 0.0),
+            reach: 0.6e-3,
+            onto_vertex: false,
+            vertex: None,
+            found: 0.0,
+            joined: Vec::new(),
+        },
+    ]);
+    assert_eq!(merged.len(), 2, "{merged:?}");
+    let end = Point::new(1.05e-3, 0.5e-3, 0.0);
+    let holding: Vec<&Junction> = merged
+        .iter()
+        .filter(|j| j.at.distance(end) <= j.reach)
+        .collect();
+    assert_eq!(holding.len(), 2, "{merged:?}");
+    let owner = holding
+        .iter()
+        .min_by(|x, y| x.weld_rank(end).partial_cmp(&y.weld_rank(end)).unwrap())
+        .unwrap();
+    assert_eq!(owner.vertex.map(|v| v.key), Some(vb), "{owner:?}");
+}
+
+mod merge_properties {
+    use super::*;
+    use proptest::prelude::*;
+
+    /// A ball as drawn: its centre, in units of 1e-5, and its radius.
+    type Drawn = ((f64, f64, f64), f64);
+
+    fn point(((x, y, z), _): Drawn) -> Point {
+        Point::new(x * 1e-5, y * 1e-5, z * 1e-5)
+    }
+
+    /// Whether a ball of `balls`, other than `skip`, holds `q`.
+    fn held(balls: &[(Point, f64)], q: Point, skip: Option<(Point, f64)>) -> bool {
+        balls
+            .iter()
+            .any(|&b| Some(b) != skip && q.distance(b.0) <= b.1)
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(2048))]
+
+        /// Vertices and section crossings drawn anywhere in a box a few
+        /// radii wide, so that their balls overlap in every way. The merge
+        /// is checked against what its comments state, read off its
+        /// output:
+        /// - merging the result again changes nothing;
+        /// - a merged junction's ball holds every ball it joined, and it
+        ///   reaches no further than four of its widest member;
+        /// - a junction standing on its vertex holds its members within
+        ///   the vertex's radius;
+        /// - a vertex merged into another's junction stands in a ball of
+        ///   that junction other than its own, or holds a vertex of it;
+        /// - two junctions of two vertices whose balls overlap each lie
+        ///   outside every ball the other claims, unless kept apart as a
+        ///   chain;
+        /// - the junctions are the same whichever order they come in.
+        #[test]
+        fn a_merge_keeps_to_its_claims_for_any_layout(
+            vertices in prop::collection::vec(
+                ((0.0_f64..3.0, 0.0_f64..3.0, 0.0_f64..3.0), 0.5_f64..1.5), 1..5),
+            crossings in prop::collection::vec(
+                ((0.0_f64..3.0, 0.0_f64..3.0, 0.0_f64..3.0), 0.2_f64..1.2), 0..5),
+        ) {
+            let mut model = Model::new();
+            let mut junctions = Vec::new();
+            let mut stated = Vec::new();
+            for &v in &vertices {
+                let at = point(v);
+                let key = EdgeKey::of(&ogeom_algo::make_vertex(&mut model, at).shape);
+                let radius = v.1 * 1e-5;
+                junctions.push(stated_junction(at, radius, key));
+                stated.push((key, at, radius));
+            }
+            for &c in &crossings {
+                junctions.push(Junction {
+                    at: point(c),
+                    reach: c.1 * 1e-5,
+                    onto_vertex: false,
+                    vertex: None,
+                    found: 0.0,
+                    joined: Vec::new(),
+                });
+            }
+            let once = merge_junctions(junctions.clone());
+
+            // Merged again, a merged junction's ball, wider than its members',
+            // may take in a crossing it did not overlap: what stays is
+            // which vertices are apart.
+            let twice = merge_junctions(once.clone());
+            let keys = |list: &[Junction]| {
+                let mut keys: Vec<_> = list.iter().filter_map(|j| j.vertex.map(|v| v.key)).collect();
+                keys.sort_by_key(|k| format!("{k:?}"));
+                keys
+            };
+            prop_assert_eq!(keys(&twice), keys(&once), "{:?}", once);
+
+            let slack = 1e-15;
+            for j in &once {
+                for &(c, r) in &j.joined {
+                    prop_assert!(j.at.distance(c) + r <= j.reach + slack, "{:?}", j);
+                }
+                if !j.joined.is_empty() {
+                    prop_assert!(j.reach <= 4.0 * j.found + slack, "{:?}", j);
+                }
+                if let Some(v) = j.vertex
+                    && j.at == v.at
+                {
+                    for &(c, _) in &j.joined {
+                        prop_assert!(c.distance(v.at) <= v.radius, "{:?}", j);
+                    }
+                }
+            }
+
+            for &(key, at, radius) in &stated {
+                if once.iter().any(|j| j.vertex.is_some_and(|v| v.key == key)) {
+                    continue;
+                }
+                let own = (at, radius);
+                let j = once.iter().find(|j| j.joined.contains(&own));
+                prop_assert!(j.is_some(), "vertex at {:?} lost: {:?}", at, once);
+                let j = j.unwrap();
+                let others: Vec<Point> = stated
+                    .iter()
+                    .filter(|s| s.0 != key && j.joined.contains(&(s.1, s.2)))
+                    .map(|s| s.1)
+                    .collect();
+                prop_assert!(
+                    held(&j.joined, at, Some(own))
+                        || others.iter().any(|&o| o.distance(at) <= radius),
+                    "vertex at {:?} merged without a ball holding it: {:?}",
+                    at,
+                    j
+                );
+            }
+
+            for (k, x) in once.iter().enumerate() {
+                for y in &once[k + 1..] {
+                    let (Some(vx), Some(vy)) = (x.vertex, y.vertex) else {
+                        continue;
+                    };
+                    if vx.key == vy.key || x.at.distance(y.at) > x.reach + y.reach {
+                        continue;
+                    }
+                    let claims = |j: &Junction, q: Point| {
+                        held(&j.joined, q, None)
+                            || (j.joined.is_empty() && q.distance(j.at) <= j.reach)
+                    };
+                    let bare = |j: &Junction| Junction {
+                        vertex: None,
+                        ..j.clone()
+                    };
+                    let chain = merge_junctions(vec![bare(x), bare(y)]).len() == 2;
+                    prop_assert!(
+                        chain || (!claims(x, vy.at) && !claims(y, vx.at)),
+                        "two vertices kept apart inside a claim: {:?} {:?}",
+                        x,
+                        y
+                    );
+                }
+            }
+
+            let mut reversed = junctions;
+            reversed.reverse();
+            let back = merge_junctions(reversed);
+            prop_assert_eq!(back.len(), once.len());
+            for j in &once {
+                prop_assert!(
+                    back.iter().any(|b| b.vertex.map(|v| v.key) == j.vertex.map(|v| v.key)
+                        && b.at.distance(j.at) <= 1e-18
+                        && (b.reach - j.reach).abs() <= 1e-18),
+                    "{:?} not found merging in reverse: {:?}",
+                    j,
+                    back
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn a_hug_measures_the_curve_rather_than_its_sampling_chords() {
     let circle = ogeom_math::Circle::new(Frame::WORLD, 100.0, T).unwrap();

@@ -68,6 +68,56 @@ pub(crate) struct Occurrence {
     sampled: (ogeom_math::Aabb, ogeom_math::Aabb, f64),
 }
 
+/// An edge's two ends as its vertices state them: the general fuse seeds
+/// its junctions from these, and the seated slab, which foretells them,
+/// from the same.
+pub(crate) struct EdgeEnds {
+    /// Each end where the curve puts it, with its vertex's radius, at least
+    /// the floor asked.
+    pub(crate) ends: [(Point, f64); 2],
+    /// Each end's vertex where the vertex stands; the curve's end where it
+    /// has none.
+    pub(crate) vertices: [Point; 2],
+    /// Each end's vertex node, where it has one.
+    pub(crate) nodes: [Option<EdgeKey>; 2],
+}
+
+impl EdgeEnds {
+    /// The ends `a` and `b` of a curve, given the vertices its edge states
+    /// (where each stands, its radius, its node), each end's radius at
+    /// least `floor`.
+    ///
+    /// Each vertex goes to the end it stands nearest; two vertices to the
+    /// two ends, as they lie together nearest: on an edge shorter than its
+    /// vertices' gap from its curve's ends, both may stand nearest one. A
+    /// closed edge's one vertex, named twice, is its first end's.
+    pub(crate) fn of((a, b): (Point, Point), stated: &[(Point, f64, EdgeKey)], floor: f64) -> Self {
+        let mut ends = [(a, floor), (b, floor)];
+        let mut vertices = [a, b];
+        let mut nodes = [None, None];
+        let mut side: Vec<usize> = stated
+            .iter()
+            .map(|(at, ..)| usize::from(at.distance(b) < at.distance(a)))
+            .collect();
+        if let [(p, _, kp), (q, _, kq)] = stated[..]
+            && kp != kq
+        {
+            let crossed = p.distance(b) + q.distance(a) < p.distance(a) + q.distance(b);
+            side = vec![usize::from(crossed), usize::from(!crossed)];
+        }
+        for (&(at, radius, key), &k) in stated.iter().zip(&side) {
+            ends[k].1 = ends[k].1.max(radius);
+            vertices[k] = at;
+            nodes[k] = Some(key);
+        }
+        Self {
+            ends,
+            vertices,
+            nodes,
+        }
+    }
+}
+
 impl Occurrence {
     fn of(
         model: &Model,
@@ -82,9 +132,6 @@ impl Occurrence {
             .filter_map(|v| model.node(v).and_then(|n| n.data().as_vertex()))
             .fold(0.0_f64, |acc, d| acc.max(d.tolerance.get()));
         let (a, b) = (curve.point_at(range.0, tol)?, curve.point_at(range.1, tol)?);
-        let mut ends = [(a, tol.confusion()), (b, tol.confusion())];
-        let mut at_vertex = [a, b];
-        let mut vertex_nodes = [None, None];
         let mut stated = Vec::with_capacity(2);
         for v in &vertices {
             if let Some(d) = model.node(v).and_then(|n| n.data().as_vertex()) {
@@ -92,25 +139,11 @@ impl Occurrence {
                 stated.push((at, d.tolerance.get(), EdgeKey::of(v)));
             }
         }
-        // Each vertex to the end it stands nearest; two vertices to the two
-        // ends, as they lie together nearest: on an edge shorter than its
-        // vertices' gap from its curve's ends, both may stand nearest one.
-        // A closed edge's one vertex, named twice, is its first end's.
-        let mut side: Vec<usize> = stated
-            .iter()
-            .map(|(at, ..)| usize::from(at.distance(b) < at.distance(a)))
-            .collect();
-        if let [(p, _, kp), (q, _, kq)] = stated[..]
-            && kp != kq
-        {
-            let crossed = p.distance(b) + q.distance(a) < p.distance(a) + q.distance(b);
-            side = vec![usize::from(crossed), usize::from(!crossed)];
-        }
-        for (&(at, radius, key), &k) in stated.iter().zip(&side) {
-            ends[k].1 = ends[k].1.max(radius);
-            at_vertex[k] = at;
-            vertex_nodes[k] = Some(key);
-        }
+        let EdgeEnds {
+            ends,
+            vertices: at_vertex,
+            nodes: vertex_nodes,
+        } = EdgeEnds::of((a, b), &stated, tol.confusion());
         let mut previous: Option<Point> = None;
         let (mut points, mut mids) = (ogeom_math::Aabb::EMPTY, ogeom_math::Aabb::EMPTY);
         let mut sag = 0.0_f64;
