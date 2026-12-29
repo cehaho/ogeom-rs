@@ -50,6 +50,7 @@ mod fits;
 pub(crate) mod flat_faces;
 mod flush;
 mod guards;
+pub(crate) use guards::holding;
 mod hold_edge;
 pub(crate) mod junction;
 mod law_tools;

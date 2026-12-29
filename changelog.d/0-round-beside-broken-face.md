@@ -1,0 +1,2 @@
+- **Fixed: a round far from a face that came in broken is built.** Every result of a blend was held to the kernel's whole check, so a solid failing its check anywhere, by a face or a vertex no round comes near, was refused each round asked of it.
+  - A problem the solid came in with, on a sub-shape the round leaves as it was, stays as it was and no longer refuses the round. Anything the round builds or changes is held to the whole check.

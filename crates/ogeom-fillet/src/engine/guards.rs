@@ -7,7 +7,8 @@
 //! edge (one surface, facing opposite ways), which neither a volume nor a
 //! check of each face alone would see; two elementary surfaces of
 //! different kinds meeting so form a cusp edge, not a fold. A guard that fails is a refusal,
-//! never a search for another construction.
+//! never a search for another construction. A solid that comes in failing the
+//! check is held to what the blend did ([`holding`]).
 
 use ogeom_core::{OgeomResult, Tolerances, ogeom_bail};
 use ogeom_geom::Curve3d as _;
@@ -191,8 +192,96 @@ fn may_coincide(model: &Model, a: &Shape, b: &Shape) -> bool {
     }
 }
 
+/// The solid a request asks its rounds of, as it came in.
+struct Incoming {
+    model: Model,
+    solid: Shape,
+    /// What the kernel's check finds on it, read when first asked for.
+    problems: core::cell::OnceCell<Vec<ogeom_algo::Problem>>,
+}
+
+impl Incoming {
+    fn problems(&self, tol: Tolerances) -> OgeomResult<&[ogeom_algo::Problem]> {
+        if self.problems.get().is_none() {
+            let found = ogeom_algo::check(&self.model, &self.solid, tol)?;
+            // Empty just above, and one thread's own.
+            let _ = self.problems.set(found.problems);
+        }
+        Ok(self.problems.get().map_or(&[], Vec::as_slice))
+    }
+
+    /// Whether edge `e` stands in the solid between faces `a` and `b`.
+    fn joins(&self, e: &Shape, a: &Shape, b: &Shape) -> OgeomResult<bool> {
+        for held in explore_unique(&self.model, &self.solid, ShapeType::Edge)? {
+            if held.is_same(e) {
+                let faces =
+                    ogeom_topo::ancestors_of(&self.model, &self.solid, &held, ShapeType::Face)?;
+                return Ok(
+                    faces.len() == 2 && [a, b].iter().all(|f| faces.iter().any(|g| g.is_same(f)))
+                );
+            }
+        }
+        Ok(false)
+    }
+}
+
+std::thread_local! {
+    /// The solid of the request being built, while one is ([`holding`]).
+    static INCOMING: core::cell::RefCell<Option<std::rc::Rc<Incoming>>> =
+        const { core::cell::RefCell::new(None) };
+}
+
+/// `run` with every guard on a finished solid held to what the blend did,
+/// not to what `solid` already was: a problem the check finds on a
+/// sub-shape of `solid` left as it came (a face broken far from the edges
+/// asked) is the input's, and so is a fold between two of its faces along
+/// an edge they still share. Anything the blend built or changed is held
+/// to the whole check. Nested calls, on the pieces a route makes, keep the
+/// outermost solid.
+pub(crate) fn holding<T>(model: &mut Model, solid: &Shape, run: impl FnOnce(&mut Model) -> T) -> T {
+    struct Release;
+    impl Drop for Release {
+        fn drop(&mut self) {
+            INCOMING.with(|held| *held.borrow_mut() = None);
+        }
+    }
+    if INCOMING.with(|held| held.borrow().is_some()) {
+        return run(model);
+    }
+    let incoming = Incoming {
+        model: model.clone(),
+        solid: solid.clone(),
+        problems: core::cell::OnceCell::new(),
+    };
+    INCOMING.with(|held| *held.borrow_mut() = Some(std::rc::Rc::new(incoming)));
+    let _release = Release;
+    run(model)
+}
+
+fn incoming() -> Option<std::rc::Rc<Incoming>> {
+    INCOMING.with(|held| held.borrow().clone())
+}
+
+/// The problems of `found` that are the blend's own: all of them, less
+/// those the solid being held ([`holding`]) already had on the same
+/// sub-shape, said the same way.
+fn own_problems(
+    found: ogeom_algo::Diagnosis,
+    tol: Tolerances,
+) -> OgeomResult<Vec<ogeom_algo::Problem>> {
+    let mut problems = found.problems;
+    if !problems.is_empty()
+        && let Some(incoming) = incoming()
+    {
+        let had = incoming.problems(tol)?;
+        problems.retain(|p| !had.iter().any(|h| h.at.is_same(&p.at) && h.what == p.what));
+    }
+    Ok(problems)
+}
+
 /// The built solid's own guards: the kernel's check, and no two faces folded
-/// flat along an edge.
+/// flat along an edge, both less what the solid being held already was
+/// ([`holding`]).
 ///
 /// # Errors
 ///
@@ -211,12 +300,9 @@ pub(super) fn solid_fits_over(
     tol: Tolerances,
 ) -> OgeomResult<()> {
     let found = ogeom_algo::check(model, solid, tol)?;
-    if !found.is_valid() {
-        ogeom_bail!(
-            Construction,
-            "the blended solid fails its check: {:?}",
-            found.problems
-        );
+    let own = own_problems(found, tol)?;
+    if !own.is_empty() {
+        ogeom_bail!(Construction, "the blended solid fails its check: {own:?}");
     }
     for e in explore_unique(model, solid, ShapeType::Edge)? {
         let faces = ogeom_topo::ancestors_of(model, solid, &e, ShapeType::Face)?;
@@ -236,6 +322,10 @@ pub(super) fn solid_fits_over(
                 && may_coincide(model, a, b)
                 && !underside
                     .is_some_and(|(floor, wall)| separated_roof(model, floor, wall, a, b, tol))
+                && !match incoming() {
+                    Some(incoming) => incoming.joins(&e, a, b)?,
+                    None => false,
+                }
             {
                 ogeom_bail!(
                     Construction,
