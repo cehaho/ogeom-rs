@@ -1,0 +1,3 @@
+- **Fixed: a ball's contact is held to its face all along the edge, by the ball's own section.** Two readings of whether a marched band fits its faces were too coarse.
+  - Where the band's setback changes along the edge, it is read at stations close enough that the setback holds between them. A contact crossing a tangent seam over a short stretch (an arm in a tube's crotch under the tube's flare) is refused by naming the seam, rather than as no round of this kind.
+  - A contact that the tangent planes at the edge put off its face is settled by the ball's exact section. A round whose contact keeps short of a seam (a post leaning on a drum) is built rather than refused.

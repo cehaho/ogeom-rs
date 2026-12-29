@@ -1873,6 +1873,7 @@ tests = [
     "crates/ogeom-fillet/tests/fillet/corner_history.rs",
     "crates/ogeom-fillet/tests/fillet/rolling_curved.rs",
     "crates/ogeom-fillet/tests/fillet/tangent_seam.rs",
+    "crates/ogeom-fillet/tests/fillet/flare_seam.rs",
     "crates/ogeom-fillet/tests/fillet/switch_over.rs",
     "crates/ogeom-fillet/tests/fillet/switch_over.rs::a_half_frustum_s_foot_rounds_through_its_pipe_corners",
     "crates/ogeom-fillet/tests/fillet/switch_over.rs::a_half_frustum_s_top_loop_rounds_through_its_pipe_corners",

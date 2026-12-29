@@ -63,6 +63,7 @@ mod fillet;
 mod fillet_cost;
 mod fillet_faces_old_round;
 mod fillet_over_bevel;
+mod flare_seam;
 mod hold_edge;
 mod hold_edge_beside_cone;
 mod hold_edge_curved;
