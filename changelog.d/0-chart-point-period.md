@@ -1,0 +1,1 @@
+- **Fixed: a round on a face whose chart stands a turn off its surface's domain.** A contact on a drum's or a torus's face was read at an angle in the surface's own domain and looked for on the face's chart as it stood, so a face charted at negative angles, as an imported one may be, read it as off the face: the round was refused, or refused for another cause than its own.
