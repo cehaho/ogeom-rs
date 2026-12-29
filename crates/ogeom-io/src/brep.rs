@@ -28,13 +28,14 @@
 //! The reader also takes two spellings the writer never uses, each as the
 //! exact geometry it names: a Bezier curve, as the one-span B-spline it
 //! is, and a spline flagged periodic, unrolled and clamped over the period
-//! it states, the same spline at every parameter of that period. The
-//! writer writes every spline as non-periodic, so a periodic one is held
-//! to its period: an edge running past it, on a curve or a chart curve
-//! built on a periodic record, is refused by name, as is a trim, by its
-//! basis's domain. A spline surface flagged periodic, and a sweep of a
-//! curve built on a periodic record, are refused whole, by name: a face on
-//! one may cross its seam, its chart curves running past the period.
+//! it states, the same spline at every parameter of that period: a curve,
+//! or a surface each way it is flagged. The writer writes every spline as
+//! non-periodic, so a periodic one is held to its period: an edge running
+//! past it, on a curve or a chart curve built on a periodic record, is
+//! refused by name, as is a trim, by its basis's domain, and a face
+//! crossing a periodic surface's seam, its chart curves running past the
+//! period. A sweep of a curve built on a periodic record is refused whole,
+//! by name: a face on one may cross its seam.
 //!
 //! No record carries a reversal, so a curve run backwards crosses as a
 //! forward curve through the same points in the same direction: a circle
@@ -1823,7 +1824,12 @@ fn read_along(text: &str, tol: Tolerances, trims: Along) -> OgeomResult<(Model, 
     cursor.expect("Surfaces")?;
     let count = cursor.count()?;
     for _ in 0..count {
-        let surface = cursor.surface(tol)?;
+        let (surface, periods) = cursor.surface(tol)?;
+        if periods != (None, None) {
+            built
+                .periodic_surfaces
+                .insert(built.surfaces.len(), periods);
+        }
         built
             .surfaces
             .push(model.geometry_mut().add_surface(surface));
@@ -2374,6 +2380,50 @@ impl SplineKnots {
     }
 }
 
+/// The surface a spline record states, unrolled over its period each way it
+/// is flagged periodic ([`SplineKnots::unrolled`]): its `points` are a net
+/// of `(u, v)` poles, `v` fastest, each run of it one way unrolled as a
+/// curve's poles are.
+fn unrolled_surface(
+    u_knots: &SplineKnots,
+    v_knots: &SplineKnots,
+    points: Vec<Weighted<Point>>,
+    (u_poles, v_poles): (usize, usize),
+) -> OgeomResult<BSplineSurface> {
+    /// Each run of `points`, `along` poles long, unrolled along `knots`, and
+    /// the net returned turned: its runs' `k`th poles beside one another.
+    fn turned(
+        knots: &SplineKnots,
+        points: &[Weighted<Point>],
+        along: usize,
+    ) -> OgeomResult<(KnotVector, Vec<Weighted<Point>>)> {
+        let mut unrolled = None;
+        let mut runs = Vec::new();
+        for run in points.chunks(along.max(1)) {
+            let (knots, poles) = knots.unrolled(run.to_vec())?;
+            unrolled = Some(knots);
+            runs.push(poles);
+        }
+        let Some(knots) = unrolled else {
+            ogeom_bail!(Construction, "a spline surface with no poles");
+        };
+        let count = runs.first().map_or(0, Vec::len);
+        let net = (0..count)
+            .flat_map(|k| runs.iter().map(move |run| run[k]))
+            .collect();
+        Ok((knots, net))
+    }
+    if !(u_knots.periodic || v_knots.periodic) {
+        let grid = ControlGrid::new(points, u_poles, v_poles)?;
+        return BSplineSurface::rational(u_knots.flat()?, v_knots.flat()?, grid);
+    }
+    let (v_knots, net) = turned(v_knots, &points, v_poles)?;
+    let v_count = net.len() / u_poles.max(1);
+    let (u_knots, net) = turned(u_knots, &net, u_poles)?;
+    let u_count = net.len() / v_count.max(1);
+    BSplineSurface::rational(u_knots, v_knots, ControlGrid::new(net, u_count, v_count)?)
+}
+
 /// Lays one more knot at zero in `knots`, a spline's knots as how far each
 /// stands from the knot raised, and carries `poles` to the spline that is
 /// the same over them (Boehm's insertion). Returns where the knot goes.
@@ -2452,8 +2502,7 @@ fn bezier_knots(degree: usize) -> OgeomResult<KnotVector> {
 /// The kernel reads the curve over its period, but a face on the sweep may
 /// cross the curve's seam, its chart curves running past the period, and
 /// the writer writes the curve as a clamped spline that stops there: such a
-/// face would not read back the same. As a periodic spline surface, the
-/// sweep is refused whole, by name.
+/// face would not read back the same. The sweep is refused whole, by name.
 fn swept_over_once(periodic: bool) -> OgeomResult<()> {
     if periodic {
         ogeom_bail!(
@@ -2497,6 +2546,53 @@ fn held_to_period(
     Ok(())
 }
 
+/// The period of a spline surface record along `u` and along `v`, where the
+/// record is flagged periodic that way.
+type Periods = (Option<(f64, f64)>, Option<(f64, f64)>);
+
+/// Refused if a face's chart curve on surface `number`, built on a spline
+/// record of the periods `held`, leaves them along the edge's `range`.
+///
+/// Such a surface is the record's spline over one period, clamped there, as
+/// the writer writes every spline: a face crossing its seam has no surface
+/// under its chart curves past it, here or read back.
+fn chart_held_to_period(
+    held: Periods,
+    number: usize,
+    chart: &PlanarCurve,
+    (lo, hi): (f64, f64),
+    tol: Tolerances,
+) -> OgeomResult<()> {
+    // A line's ends are its extremes. Any other chart curve is read at
+    // stations close enough that what it strays between two of them is a
+    // small part of a period.
+    const STATIONS: u32 = 64;
+    let stations = match chart {
+        PlanarCurve::Line(_) => 1,
+        _ => STATIONS,
+    };
+    let slack = tol.parametric();
+    for k in 0..=stations {
+        let at = chart.point_at(
+            (hi - lo).mul_add(f64::from(k) / f64::from(stations), lo),
+            tol,
+        )?;
+        for (name, read, period) in [("u", at.x, held.0), ("v", at.y, held.1)] {
+            if let Some((a, b)) = period
+                && !(a - slack..=b + slack).contains(&read)
+            {
+                ogeom_bail!(
+                    Construction,
+                    "a face's chart curve on surface {number} runs to {name} = {read}, \
+                     past [{a}, {b}], the period of the periodic spline surface it is \
+                     drawn on; a face crossing a periodic surface's seam is not read"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Everything read so far that later records refer to by number.
 #[derive(Default)]
 struct Built {
@@ -2515,6 +2611,10 @@ struct Built {
     /// record's period, which an edge may not run past.
     periodic_curves: FastMap<usize, (f64, f64)>,
     periodic_charts: FastMap<usize, (f64, f64)>,
+    /// The surfaces built on a spline record flagged periodic, by their
+    /// place in `surfaces`, with the periods a face's chart curves may not
+    /// run past.
+    periodic_surfaces: FastMap<usize, Periods>,
     surfaces: Vec<SurfaceId>,
     /// Curves and surfaces carried to where a record places them, by the
     /// file's curve or surface number and placement number.
@@ -2806,6 +2906,20 @@ impl Built {
                     plane_chart(model, &edge, on, tol)?;
                     continue;
                 };
+                let held = surface
+                    .checked_sub(1)
+                    .and_then(|at| self.periodic_surfaces.get(&at));
+                if let Some(&held) = held {
+                    for curve in [Some(curves.0), curves.1].into_iter().flatten() {
+                        let Some(chart) = model.geometry().pcurve(curve) else {
+                            ogeom_bail!(
+                                Dangling,
+                                "a chart curve read from the file is not in the model"
+                            );
+                        };
+                        chart_held_to_period(held, surface, chart, range, tol)?;
+                    }
+                }
                 if self.scaled_surfaces.contains(&on) {
                     ogeom_bail!(
                         Construction,
@@ -3860,20 +3974,22 @@ impl<'a> Cursor<'a> {
         Ok((curve, periodic_record))
     }
 
-    fn surface(&mut self, tol: Tolerances) -> OgeomResult<SurfaceGeometry> {
+    fn surface(&mut self, tol: Tolerances) -> OgeomResult<(SurfaceGeometry, Periods)> {
         self.surface_under((UNSTATED, UNSTATED), tol)
     }
 
     /// A surface record, an unbounded carrier in it read clear of the
-    /// bounds `stated` above it, `u`'s then `v`'s ([`clear_of`]).
+    /// bounds `stated` above it, `u`'s then `v`'s ([`clear_of`]), and the
+    /// periods of the spline record it is or is built on.
     fn surface_under(
         &mut self,
         stated: (Stated, Stated),
         tol: Tolerances,
-    ) -> OgeomResult<SurfaceGeometry> {
+    ) -> OgeomResult<(SurfaceGeometry, Periods)> {
         let (u_stated, v_stated) = stated;
         let kind = self.count()?;
-        Ok(match kind {
+        let mut periods: Periods = (None, None);
+        let surface = match kind {
             1 => {
                 let frame = self.seat(tol)?;
                 let (u, v) = (clear_of(REACH, u_stated), clear_of(REACH, v_stated));
@@ -3927,14 +4043,6 @@ impl<'a> Cursor<'a> {
                 let v_rational = self.flag()?;
                 let u_periodic = self.flag()?;
                 let v_periodic = self.flag()?;
-                if u_periodic || v_periodic {
-                    ogeom_bail!(
-                        Construction,
-                        "a spline surface flagged periodic is not read: the writer \
-                         writes every spline as non-periodic, so a face crossing its \
-                         seam would not read back the same"
-                    );
-                }
                 let u_degree = self.count()?;
                 let v_degree = self.count()?;
                 let u_poles = self.count()?;
@@ -3951,17 +4059,19 @@ impl<'a> Cursor<'a> {
                     let weight = if rational { self.number()? } else { 1.0 };
                     points.push(Weighted::new(at, weight, tol)?);
                 }
-                let u_knots = self.spline_knots(u_degree, u_poles, u_knot_count, false)?;
-                let v_knots = self.spline_knots(v_degree, v_poles, v_knot_count, false)?;
-                let (u_knots, v_knots) = (u_knots.flat()?, v_knots.flat()?);
-                let grid = ControlGrid::new(points, u_poles, v_poles)?;
-                BSplineSurface::rational(u_knots, v_knots, grid)?.into()
+                let u_knots = self.spline_knots(u_degree, u_poles, u_knot_count, u_periodic)?;
+                let v_knots = self.spline_knots(v_degree, v_poles, v_knot_count, v_periodic)?;
+                let surface = unrolled_surface(&u_knots, &v_knots, points, (u_poles, v_poles))?;
+                let (u, v) = surface.domain();
+                periods = (u_periodic.then_some(u), v_periodic.then_some(v));
+                surface.into()
             }
             10 => {
                 let u = (self.number()?, self.number()?);
                 let v = (self.number()?, self.number()?);
                 let under = (stated_under(u, u_stated), stated_under(v, v_stated));
-                let basis = self.nested(|c| c.surface_under(under, tol))?;
+                let (basis, under) = self.nested(|c| c.surface_under(under, tol))?;
+                periods = under;
                 let ((ua, ub), (va, vb)) = basis.domain();
                 let ((u_open, v_open), (u_far, v_far)) = (open_ends(&basis), open_windows(&basis));
                 let u = (
@@ -3988,7 +4098,8 @@ impl<'a> Cursor<'a> {
             }
             11 => {
                 let distance = self.number()?;
-                let basis = self.nested(|c| c.surface_under(stated, tol))?;
+                let (basis, under) = self.nested(|c| c.surface_under(stated, tol))?;
+                periods = under;
                 SurfaceGeometry::Offset(Box::new(ogeom_geom::OffsetSurface::new(basis, distance)?))
             }
             other => ogeom_bail!(
@@ -3996,7 +4107,8 @@ impl<'a> Cursor<'a> {
                 "surface record {other} is one this does not read; a Bezier \
                  surface is record 8, and nothing here builds one"
             ),
-        })
+        };
+        Ok((surface, periods))
     }
 
     /// A subshape reference: its orientation, its backward record number and

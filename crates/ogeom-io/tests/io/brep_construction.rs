@@ -1617,11 +1617,12 @@ Ve
     )
 }
 
+/// Every point of a surface flagged periodic lies where its record's own
+/// ring puts it, over the period it states, bare and under a trim or an
+/// offset.
 #[test]
-fn a_spline_surface_flagged_periodic_is_refused_by_name() {
-    // The writer writes every spline as non-periodic: a face crossing a
-    // periodic surface's seam, its charts past the period, would be written
-    // over a surface that stops there. The surface is refused whole.
+fn a_spline_surface_flagged_periodic_reads_as_its_period() {
+    use ogeom_geom::Surface as _;
     let knots = "0 2 1 2 2 2 3 2 4 2";
     // The unit circle's ring, its corner poles at `(±1, ±1)`.
     let w = core::f64::consts::FRAC_1_SQRT_2;
@@ -1657,32 +1658,313 @@ fn a_spline_surface_flagged_periodic_is_refused_by_name() {
             both.push(format!("{} {} {} {}", x * rho, y * rho, 2.0 * z, a * b));
         }
     }
-    let records = [
-        format!(
-            "9 1 1 1 0 2 1 8 2 5 2 {} {knots} 0 2 1 2",
-            round_u.join(" ")
+    let round_u = format!(
+        "9 1 1 1 0 2 1 8 2 5 2 {} {knots} 0 2 1 2",
+        round_u.join(" ")
+    );
+    let round_v = format!(
+        "9 1 1 0 1 1 2 2 8 2 5 {} 0 2 1 2 {knots}",
+        round_v.join(" ")
+    );
+    let both = format!("9 1 1 1 1 2 2 8 8 5 5 {} {knots} {knots}", both.join(" "));
+    // A quarter's end stands on the circle's own quarter point.
+    let quarter = |t: f64| {
+        let (sin, cos) = (t.round() * core::f64::consts::FRAC_PI_2).sin_cos();
+        (cos, sin)
+    };
+    let drum = |t: f64, z: f64| {
+        let (x, y) = quarter(t);
+        Point::new(10.0 * x, 10.0 * y, 3.0 * z)
+    };
+    let tube = |u: f64, v: f64| {
+        let ((x, y), (r, z)) = (quarter(u), quarter(v));
+        Point::new((10.0 + 2.0 * r) * x, (10.0 + 2.0 * r) * y, 2.0 * z)
+    };
+    type Case<'a> = (
+        String,
+        ((f64, f64), (f64, f64)),
+        &'a dyn Fn(f64, f64) -> Point,
+        // How far a point stands off the surface read.
+        &'a dyn Fn(Point) -> f64,
+    );
+    let off_drum = |radius: f64| move |p: Point| p.x.hypot(p.y) - radius;
+    let off_tube = |p: Point| (p.x.hypot(p.y) - 10.0).hypot(p.z) - 2.0;
+    let turned = |u: f64, v: f64| drum(v, u);
+    let outside = |u: f64, v: f64| {
+        let p = drum(u, v);
+        Point::new(1.1 * p.x, 1.1 * p.y, p.z)
+    };
+    let (ten, eleven) = (off_drum(10.0), off_drum(11.0));
+    let cases: [Case<'_>; 5] = [
+        (round_u.clone(), ((0.0, 4.0), (0.0, 1.0)), &drum, &ten),
+        (round_v, ((0.0, 1.0), (0.0, 4.0)), &turned, &ten),
+        (both, ((0.0, 4.0), (0.0, 4.0)), &tube, &off_tube),
+        (
+            format!("10 1 4 0 1\n{round_u}"),
+            ((1.0, 4.0), (0.0, 1.0)),
+            &drum,
+            &ten,
         ),
-        format!(
-            "9 1 1 0 1 1 2 2 8 2 5 {} 0 2 1 2 {knots}",
-            round_v.join(" ")
+        (
+            format!("11 1\n{round_u}"),
+            ((0.0, 4.0), (0.0, 1.0)),
+            &outside,
+            &eleven,
         ),
-        format!("9 1 1 1 1 2 2 8 8 5 5 {} {knots} {knots}", both.join(" ")),
     ];
-    for record in &records {
-        // Under a trim and an offset too: the record itself is refused.
-        for surface in [
-            record.clone(),
-            format!("10 0 1 0 1\n{record}"),
-            format!("11 1\n{record}"),
-        ] {
-            let refused = ogeom_io::brep::read(&lone_surface(&surface), T)
-                .unwrap_err()
-                .construction();
-            assert!(
-                refused.contains("a spline surface flagged periodic is not read"),
-                "{surface}: {refused}"
-            );
+    for (record, domain, at, off) in cases {
+        let (model, _) = ogeom_io::brep::read(&lone_surface(&record), T).unwrap();
+        let (_, surface) = model.geometry().surfaces().next().unwrap();
+        assert_eq!(surface.domain(), domain, "{record}");
+        let ((ua, ub), (va, vb)) = domain;
+        for i in 0..=24 {
+            for j in 0..=24 {
+                let u = ua + (ub - ua) * f64::from(i) / 24.0;
+                let v = va + (vb - va) * f64::from(j) / 24.0;
+                let p = surface.point_at(u, v, T).unwrap();
+                // Rounding, at coordinates of the order of ten.
+                assert!(off(p).abs() < 1e-12, "({u}, {v}): {p:?}: {record}");
+                if u.fract() == 0.0 && v.fract() == 0.0 {
+                    assert!(p.distance(at(u, v)) < 1e-12, "({u}, {v}): {p:?}: {record}");
+                }
+            }
         }
+    }
+}
+
+/// The net of a cylinder of radius ten and height one, a ring round its `u`
+/// at each end, the poles running `v` fastest.
+fn drum_net() -> String {
+    let (low, high) = (circle_ring(Some("0")), circle_ring(Some("1")));
+    let (low, high): (Vec<&str>, Vec<&str>) = (low.split(' ').collect(), high.split(' ').collect());
+    let net: Vec<String> = low
+        .chunks(4)
+        .zip(high.chunks(4))
+        .map(|(a, b)| format!("{} {}", a.join(" "), b.join(" ")))
+        .collect();
+    net.join(" ")
+}
+
+/// The whole wall of the cylinder of [`periodic_wall`]: its two rims whole
+/// rings, and a seam edge drawn at both ends of the surface's period.
+fn periodic_drum() -> String {
+    format!(
+        "\
+DBRep_DrawableShape
+
+CASCADE Topology V3, (c) Open Cascade
+Locations 0
+Curve2ds 4
+1 0 0 1 0
+1 0 1 1 0
+1 4 0 0 1
+1 0 0 0 1
+Curves 3
+{low}
+{high}
+1 10 0 0 0 0 1
+Polygon3D 0
+PolygonOnTriangulations 0
+Surfaces 1
+9 1 1 1 0 2 1 8 2 5 2 {net} 0 2 1 2 2 2 3 2 4 2 0 2 1 2
+Triangulations 0
+
+TShapes 7
+Ve
+1e-07
+10 0 0
+0 0
+
+0101101
+*
+Ve
+1e-07
+10 0 1
+0 0
+
+0101101
+*
+Ed
+ 1e-07 1 1 0
+1 1 0 0 4
+2 1 1 0 0 4
+0
+
+0101000
++7 0 -7 0 *
+Ed
+ 1e-07 1 1 0
+1 2 0 0 4
+2 2 1 0 0 4
+0
+
+0101000
++6 0 -6 0 *
+Ed
+ 1e-07 1 1 0
+1 3 0 0 1
+3 3 4 CN 1 0 0 1
+0
+
+0101000
++7 0 -6 0 *
+Wi
+
+0101100
++5 0 +3 0 -4 0 -3 0 *
+Fa
+0 1e-07 1 0
+
+0111000
++2 0 *
+
++1 0
+",
+        low = ring_curve("0"),
+        high = ring_curve("1"),
+        net = drum_net(),
+    )
+}
+
+/// The wall of a cylinder of radius ten and height one from quarter `from`
+/// to quarter `to`, on a spline surface periodic round it: two arcs drawn as
+/// `curve` over `range`, and two rulings; the charts run on the surface's
+/// own parameters.
+fn periodic_wall(
+    (from, to): (f64, f64),
+    curve: impl Fn(&str) -> String,
+    range: (f64, f64),
+) -> String {
+    let at = |quarter: f64| {
+        let (sin, cos) = (quarter * core::f64::consts::FRAC_PI_2).sin_cos();
+        (10.0 * cos, 10.0 * sin)
+    };
+    let ((ax, ay), (bx, by)) = (at(from), at(to));
+    let vertex = |x: f64, y: f64, z: f64| format!("Ve\n1e-07\n{x} {y} {z}\n0 0\n\n0101101\n*\n");
+    let edge = |n: usize, (lo, hi): (f64, f64), (from, to): (f64, f64), ends: &str| {
+        format!(
+            "Ed\n 1e-07 1 1 0\n1 {n} 0 {lo} {hi}\n2 {n} 1 0 {from} {to}\n0\n\n0101000\n{ends} *\n"
+        )
+    };
+    format!(
+        "\
+DBRep_DrawableShape
+
+CASCADE Topology V3, (c) Open Cascade
+Locations 0
+Curve2ds 4
+1 0 0 1 0
+1 0 1 1 0
+1 {from} 0 0 1
+1 {to} 0 0 1
+Curves 4
+{low_arc}
+{high_arc}
+1 {ax} {ay} 0 0 0 1
+1 {bx} {by} 0 0 0 1
+Polygon3D 0
+PolygonOnTriangulations 0
+Surfaces 1
+9 1 1 1 0 2 1 8 2 5 2 {net} 0 2 1 2 2 2 3 2 4 2 0 2 1 2
+Triangulations 0
+
+TShapes 10
+{v0}{v1}{v2}{v3}{bottom}{top}{left}{right}Wi
+
+0101100
++6 0 +3 0 -5 0 -4 0 *
+Fa
+0 1e-07 1 0
+
+0111000
++2 0 *
+
++1 0
+",
+        low_arc = curve("0"),
+        high_arc = curve("1"),
+        net = drum_net(),
+        v0 = vertex(ax, ay, 0.0),
+        v1 = vertex(bx, by, 0.0),
+        v2 = vertex(ax, ay, 1.0),
+        v3 = vertex(bx, by, 1.0),
+        bottom = edge(1, range, (from, to), "+10 0 -9 0"),
+        top = edge(2, range, (from, to), "+8 0 -7 0"),
+        left = edge(3, (0.0, 1.0), (0.0, 1.0), "+10 0 -8 0"),
+        right = edge(4, (0.0, 1.0), (0.0, 1.0), "+9 0 -7 0"),
+    )
+}
+
+/// The periodic ring at height `z` as a curve record.
+fn ring_curve(z: &str) -> String {
+    format!("7 1 1 2 8 5 {} 0 2 1 2 2 2 3 2 4 2", circle_ring(Some(z)))
+}
+
+/// A face on a periodic spline surface, within its period, up to its seam
+/// and all the way round between its two sides, is valid, has its closed-form area, and reads back the same once
+/// written.
+#[test]
+fn a_face_within_a_periodic_surface_s_period_reads_back_the_same() {
+    let part = |from: f64, to: f64| periodic_wall((from, to), ring_curve, (from, to));
+    for ((from, to), text) in [
+        ((1.0, 3.0), part(1.0, 3.0)),
+        ((0.0, 3.0), part(0.0, 3.0)),
+        ((2.0, 4.0), part(2.0, 4.0)),
+        ((0.0, 4.0), periodic_drum()),
+    ] {
+        let (model, face) = ogeom_io::brep::read(&text, T).unwrap();
+        let area = |model: &Model, face: &Shape| {
+            let diagnosis = ogeom_algo::check(model, face, T).unwrap();
+            assert!(
+                diagnosis.is_valid(),
+                "{from} to {to}: {:?}",
+                diagnosis.problems
+            );
+            ogeom_algo::surface_properties(
+                model,
+                face,
+                ogeom_mesh::Deflection::with_chord(1e-4).unwrap(),
+                T,
+            )
+            .unwrap()
+            .mass
+        };
+        let read = area(&model, &face);
+        let wall = 10.0 * core::f64::consts::FRAC_PI_2 * (to - from);
+        // (Chords within 1e-4 of a circle of ten fall short of it by a part
+        // in `1e-4 / 10`, a third of it again: under 1e-3 over the wall.)
+        assert!(
+            (read - wall).abs() < 1e-3,
+            "{from} to {to}: {read} against {wall}"
+        );
+        let written = ogeom_io::brep::write(&model, &face, T).unwrap();
+        let (model, face) = ogeom_io::brep::read(&written, T).unwrap();
+        let again = area(&model, &face);
+        assert!(
+            (again - read).abs() < 1e-9,
+            "{from} to {to}: {again}, read as {read}"
+        );
+    }
+}
+
+/// A face crossing a periodic surface's seam has no surface under it past
+/// the period the surface is clamped to: it is refused, by the surface and
+/// the period it leaves, at either end of it.
+#[test]
+fn a_face_crossing_a_periodic_surface_s_seam_is_refused_by_name() {
+    // Its arcs circles, which run on past any seam, so that the surface's
+    // is the one crossed.
+    let circle = |z: &str| format!("2 0 0 {z} 0 0 1 1 0 0 0 1 0 10");
+    let quarter = core::f64::consts::FRAC_PI_2;
+    for (from, to) in [(3.0, 5.0), (-1.0, 1.0)] {
+        let text = periodic_wall((from, to), circle, (from * quarter, to * quarter));
+        let refused = ogeom_io::brep::read(&text, T).unwrap_err().construction();
+        assert!(
+            refused.contains("on surface 1 runs to u")
+                && refused.contains("past [0, 4]")
+                && refused.contains("a face crossing a periodic surface's seam is not read"),
+            "{from} to {to}: {refused}"
+        );
     }
 }
 
