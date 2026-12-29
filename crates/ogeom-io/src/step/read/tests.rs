@@ -102,6 +102,45 @@ fn an_edges_window_is_taken_between_its_vertices_feet() {
     assert!(window_between_feet(&spline, off, at(0.7), T).is_none());
 }
 
+/// On a loop, its ends one point, a vertex standing at that point has two
+/// feet. An edge from it to a vertex a quarter along takes the quarter
+/// from the start, and one from a vertex three quarters along back to it
+/// the quarter to the end, whichever foot the projection finds there: the
+/// wrong one runs the window backwards, and the edge is held to the whole
+/// loop.
+#[test]
+fn an_edge_from_a_loops_closing_point_takes_the_window_from_its_start() {
+    let spline: Curve = BSplineCurve::new(
+        KnotVector::clamped_uniform(3, 8).unwrap(),
+        vec![
+            Point::new(1.0, 0.0, 0.0),
+            Point::new(1.0, 0.8, 0.1),
+            Point::new(0.2, 1.2, 0.0),
+            Point::new(-0.9, 0.7, -0.1),
+            Point::new(-1.0, -0.6, 0.0),
+            Point::new(-0.1, -1.1, 0.1),
+            Point::new(1.0, -0.8, 0.0),
+            Point::new(1.0, 0.0, 0.0),
+        ],
+        T,
+    )
+    .unwrap()
+    .into();
+    let at = |t: f64| spline.point_at(t, T).unwrap();
+    // The loop runs several millimetres over its unit of parameter: a foot
+    // within the confusion distance is a parameter within 1e-7.
+    for (from, to, window) in [(0.0, 0.25, (0.0, 0.25)), (0.75, 0.0, (0.75, 1.0))] {
+        let (a, b) = window_between_feet(&spline, at(from), at(to), T)
+            .unwrap_or_else(|| panic!("no window from {from} to {to}"));
+        assert!(
+            (a - window.0).abs() < 1e-7 && (b - window.1).abs() < 1e-7,
+            "{from} to {to}: {a} .. {b}"
+        );
+    }
+    // The whole loop is no window.
+    assert!(window_between_feet(&spline, at(0.0), at(1.0), T).is_none());
+}
+
 /// A parallel of a cone read as a circle a few tenths of a micron wider
 /// than the cone there, its range running past one turn: the exact
 /// pcurve is stated over the whole range, and the gap it stands off

@@ -1676,6 +1676,10 @@ fn closed_ring_edges(model: &Model, wires: &[Shape]) -> OgeomResult<Vec<(Shape, 
 /// short of its ends: both within a hair of the curve, in the curve's own
 /// order, and not the whole curve. `None` where the vertices are off the
 /// curve, reversed against it, or already at its ends.
+///
+/// Where a curve closes on itself a vertex has two feet, the curve's start
+/// and its end, and the projection returns either: the edge's start takes
+/// the curve's start there, and its end the curve's end.
 fn window_between_feet(
     curve: &Curve,
     start: Point,
@@ -1691,7 +1695,19 @@ fn window_between_feet(
         let found = project_on_curve(curve, p, samples, tol).ok()?;
         (found.distance <= tol.confusion() * 1e4).then_some(found.parameter)
     };
-    let (a, b) = (foot(start)?, foot(end)?);
+    let (mut a, mut b) = (foot(start)?, foot(end)?);
+    if let (Ok(head), Ok(tail)) = (curve.point_at(lo, tol), curve.point_at(hi, tol))
+        && head.distance(tail) <= tol.confusion()
+    {
+        // As near as the caller holds a vertex to the curve's ends.
+        let near = tol.confusion() * 10.0;
+        if head.distance(start) <= near {
+            a = lo;
+        }
+        if tail.distance(end) <= near {
+            b = hi;
+        }
+    }
     let slack = tol.parametric().max((hi - lo) * 1e-9);
     if b <= a + slack {
         return None;
