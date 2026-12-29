@@ -34,13 +34,13 @@ pub(super) fn derive_pcurve(
     // the gap is only asked whether it passes the confusion distance, and
     // by how much where it does; with the file's own to weigh it against,
     // it is the bound they are held to.
-    let lifted = |pcurve: &PlanarCurve| {
+    let lifted = |pcurve: &PlanarCurve, paced: bool| {
         let gap = if stated.is_empty() {
             ogeom_algo::pcurve_fit::lifted_gap_past_confusion
         } else {
             ogeom_algo::pcurve_fit::lifted_gap
         };
-        gap((curve, range), (pcurve, range), surface, false, tol).unwrap_or(0.0)
+        gap((curve, range), (pcurve, range), surface, paced, tol).unwrap_or(0.0)
     };
     let nearest = nearest_stated(curve, range, surface, stated, tol);
     // One that follows the curve exactly needs nothing derived beside it.
@@ -55,7 +55,10 @@ pub(super) fn derive_pcurve(
     let derived =
         if let Some(exact) = ogeom_intersect::exact_pcurve_over(curve, range, surface, tol) {
             let exact = crate::pcurves::over_range(&exact, range);
-            let off = lifted(&exact);
+            // The image of the curve at each parameter, and held to it: read
+            // square to the curve instead, the gap understates how far a
+            // curve leaving the surface aslant stands from it.
+            let off = lifted(&exact, true);
             PreparedPcurve::Exact { curve: exact, off }
         } else {
             // No closed form: a spline surface, or a combination the
@@ -74,7 +77,7 @@ pub(super) fn derive_pcurve(
                         tol,
                     )
                     .unwrap_or(0.0)
-                    .max(lifted(&fitted));
+                    .max(lifted(&fitted, false));
                     PreparedPcurve::Fitted {
                         curve: fitted,
                         error,
@@ -101,10 +104,19 @@ pub(super) fn derive_pcurve(
         return derived;
     };
     let bound = 2.0f64.mul_add(allowed, tol.confusion());
+    // Kept, the file's pcurve bounds an edge that still stands as far from
+    // the surface as its exact image says.
+    let stands = match &derived {
+        PreparedPcurve::Exact { off, .. } => *off,
+        _ => 0.0,
+    };
     if let Some((curve, off)) = nearest
         && off <= bound
     {
-        return PreparedPcurve::Stated { curve, off };
+        return PreparedPcurve::Stated {
+            curve,
+            off: off.max(stands),
+        };
     }
     // The file may state the boundary at another pace or phase than its
     // curve's: a conic its frame runs the other way round, a line or a
@@ -127,7 +139,10 @@ pub(super) fn derive_pcurve(
         if let Some((curve, off)) = nearest_stated(curve, range, surface, &repaced, tol)
             && off <= bound
         {
-            return PreparedPcurve::Stated { curve, off };
+            return PreparedPcurve::Stated {
+                curve,
+                off: off.max(stands),
+            };
         }
     }
     derived

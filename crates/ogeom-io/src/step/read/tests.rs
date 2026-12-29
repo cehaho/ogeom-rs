@@ -141,6 +141,40 @@ fn an_edge_from_a_loops_closing_point_takes_the_window_from_its_start() {
     assert!(window_between_feet(&spline, at(0.0), at(1.0), T).is_none());
 }
 
+/// A spline leaving its plane aslant: the exact pcurve is the spline's foot
+/// at each parameter, and the gap stated is how far the spline's end stands
+/// from the plane, not the part of that square to the spline, which is
+/// shorter by the cosine of the climb.
+#[test]
+fn an_exact_pcurve_states_how_far_its_curve_leaves_the_surface_aslant() {
+    let plane: SurfaceGeometry = PlaneSurface::new(Plane::new(Frame::WORLD)).into();
+    let rise = 2e-3;
+    let climb: Curve = BSplineCurve::new(
+        KnotVector::clamped_uniform(2, 3).unwrap(),
+        vec![
+            Point::ORIGIN,
+            Point::new(0.05, 0.0, 0.0),
+            Point::new(0.1, 0.0, rise),
+        ],
+        T,
+    )
+    .unwrap()
+    .into();
+    let exact = derive_pcurve(&climb, (0.0, 1.0), &plane, &[], T);
+    let PreparedPcurve::Exact { curve: image, off } = exact else {
+        panic!("a spline on a plane has an exact pcurve");
+    };
+    // To rounding: the square part, over a climb of 4 in 100, falls short by
+    // 1.6e-6.
+    assert!((off - rise).abs() < 1e-12, "{off}");
+    // The file's own pcurve, the same image, bounds the same edge.
+    let kept = derive_pcurve(&climb, (0.0, 1.0), &plane, &[image], T);
+    let PreparedPcurve::Stated { off, .. } = kept else {
+        panic!("the file's pcurve is kept");
+    };
+    assert!((off - rise).abs() < 1e-12, "{off}");
+}
+
 /// A parallel of a cone read as a circle a few tenths of a micron wider
 /// than the cone there, its range running past one turn: the exact
 /// pcurve is stated over the whole range, and the gap it stands off

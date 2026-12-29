@@ -1105,50 +1105,11 @@ impl<'a> Reader<'a> {
     /// drawn on that surface, as written. Nothing where the file states
     /// none, or states them in a form not read here.
     pub(super) fn file_pcurves(&mut self, edge_id: u64, surface_id: u64) -> Vec<PlanarCurve> {
-        let mut out = Vec::new();
         let Ok(args) = self.args(edge_id, "EDGE_CURVE") else {
-            return out;
+            return Vec::new();
         };
         let curve_id = ref_at(args, 3);
-        let Ok(instance) = self.instance(curve_id) else {
-            return out;
-        };
-        let Some(dressed) = instance
-            .part("SURFACE_CURVE")
-            .or_else(|| instance.part("SEAM_CURVE"))
-            .or_else(|| instance.part("INTERSECTION_CURVE"))
-        else {
-            return out;
-        };
-        let uses: Vec<u64> = dressed
-            .get(2)
-            .and_then(Arg::list)
-            .unwrap_or(&[])
-            .iter()
-            .filter_map(Arg::reference)
-            .collect();
-        for id in uses {
-            let Ok(pargs) = self.args(id, "PCURVE") else {
-                continue;
-            };
-            if pargs.get(1).and_then(Arg::reference) != Some(surface_id) {
-                continue;
-            }
-            let Ok(dargs) = self.args(ref_at(pargs, 2), "DEFINITIONAL_REPRESENTATION") else {
-                continue;
-            };
-            let Some(item) = dargs
-                .get(1)
-                .and_then(Arg::list)
-                .and_then(|items| items.first())
-                .and_then(Arg::reference)
-            else {
-                continue;
-            };
-            if let Ok(Some(curve)) = self.nested(|reader| reader.planar_curve(item)) {
-                out.push(curve);
-            }
-        }
+        let mut out = self.pcurves_as_written(curve_id, Some(surface_id));
         // Restated in this kernel's units where the file's are known; a
         // pcurve that has no image here at the same parameters stays as
         // written.
@@ -1179,6 +1140,108 @@ impl<'a> Reader<'a> {
             }
         }
         out
+    }
+
+    /// The pcurves curve entity `curve_id` is dressed with, on surface entity
+    /// `on` alone or on every surface, as the file writes them.
+    fn pcurves_as_written(&mut self, curve_id: u64, on: Option<u64>) -> Vec<PlanarCurve> {
+        let mut out = Vec::new();
+        let Ok(instance) = self.instance(curve_id) else {
+            return out;
+        };
+        let Some(dressed) = instance
+            .part("SURFACE_CURVE")
+            .or_else(|| instance.part("SEAM_CURVE"))
+            .or_else(|| instance.part("INTERSECTION_CURVE"))
+        else {
+            return out;
+        };
+        let uses: Vec<u64> = dressed
+            .get(2)
+            .and_then(Arg::list)
+            .unwrap_or(&[])
+            .iter()
+            .filter_map(Arg::reference)
+            .collect();
+        for id in uses {
+            let Ok(pargs) = self.args(id, "PCURVE") else {
+                continue;
+            };
+            if on.is_some() && pargs.get(1).and_then(Arg::reference) != on {
+                continue;
+            }
+            let Ok(dargs) = self.args(ref_at(pargs, 2), "DEFINITIONAL_REPRESENTATION") else {
+                continue;
+            };
+            let Some(item) = dargs
+                .get(1)
+                .and_then(Arg::list)
+                .and_then(|items| items.first())
+                .and_then(Arg::reference)
+            else {
+                continue;
+            };
+            if let Ok(Some(curve)) = self.nested(|reader| reader.planar_curve(item)) {
+                out.push(curve);
+            }
+        }
+        out
+    }
+
+    /// The window of edge `edge_id`, whose two ends are one vertex at `at`,
+    /// over `curve`, where the curve does not close: the parameters every
+    /// pcurve the file states for it covers, a pcurve running on its curve's
+    /// own parameter. `None` where the curve closes, or where that is not a
+    /// window short of the curve's domain with both its ends at the vertex.
+    ///
+    /// # Errors
+    ///
+    /// As evaluating the curve.
+    pub(super) fn sliver_window(
+        &mut self,
+        edge_id: u64,
+        curve: &Curve,
+        at: Point,
+    ) -> OgeomResult<Option<(f64, f64)>> {
+        let (lo, hi) = curve.domain();
+        let ends = curve
+            .point_at(lo, self.tol)?
+            .distance(curve.point_at(hi, self.tol)?);
+        if ends <= self.tol.confusion() * 10.0 {
+            return Ok(None);
+        }
+        let curve_id = ref_at(self.args(edge_id, "EDGE_CURVE")?, 3);
+        let window = self
+            .pcurves_as_written(curve_id, None)
+            .iter()
+            .map(ogeom_geom::Curve2d::domain)
+            .reduce(|(a, b), (c, d)| (a.max(c), b.min(d)));
+        let Some((a, b)) = window else {
+            return Ok(None);
+        };
+        let slack = self.tol.parametric().max((hi - lo) * 1e-9);
+        let short = a - lo > slack || hi - b > slack;
+        if a < lo - slack || b > hi + slack || b <= a || !short {
+            return Ok(None);
+        }
+        let (a, b) = (a.max(lo), b.min(hi));
+        // A micron, the reach a vertex short of its curve's ends is found
+        // within: past it the pcurves state some other stretch.
+        let reach = self.tol.confusion() * 1e4;
+        let miss = curve
+            .point_at(a, self.tol)?
+            .distance(at)
+            .max(curve.point_at(b, self.tol)?.distance(at));
+        if miss > reach {
+            return Ok(None);
+        }
+        self.report.warnings.push(format!(
+            "#{edge_id}: an edge closes on one vertex over a curve that does not \
+             close; the window its pcurves state was taken, its ends within \
+             {miss:.2e} of the vertex"
+        ));
+        self.tally("sliver-window", miss, edge_id);
+        Ok(Some((a, b)))
     }
 
     /// How a line swept into a plane reads the file's chart on the plane it

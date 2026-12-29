@@ -50,11 +50,20 @@ impl<'a> Reader<'a> {
         } else {
             (p2, p1, true)
         };
+        // A sliver shorter than its vertex's tolerance has its two ends
+        // merged into one vertex, over a curve that may run far past it.
+        let sliver = if v1 == v2 {
+            self.sliver_window(id, &curve, start)?
+        } else {
+            None
+        };
         let (range, closed) = match (
+            sliver,
             self.parameter_of(&curve, start),
             self.parameter_of(&curve, end),
         ) {
-            (Some(a), Some(b)) => {
+            (Some(window), ..) => (window, false),
+            (None, Some(a), Some(b)) => {
                 let period = if curve.is_periodic() {
                     let (lo, hi) = curve.domain();
                     hi - lo
@@ -1402,7 +1411,7 @@ impl<'a> Reader<'a> {
     }
 
     /// Count one occurrence of a warning kind toward the summary.
-    fn tally(&mut self, kind: &'static str, measured: f64, exemplar: u64) {
+    pub(super) fn tally(&mut self, kind: &'static str, measured: f64, exemplar: u64) {
         let entry = self.tallies.entry(kind).or_insert((0, 0.0, exemplar));
         entry.0 += 1;
         if measured > entry.1 {
