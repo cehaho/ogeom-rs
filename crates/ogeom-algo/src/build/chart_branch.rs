@@ -180,7 +180,9 @@ pub fn chain_wire_branches(
 /// file has no edge for that stretch, and without one the boundary does not
 /// close in the chart. Between consecutive uses that share a vertex and
 /// whose images sit apart on a stretch the surface maps to that one point, a
-/// degenerate edge is put in, its pcurve the straight run across. A wire
+/// degenerate edge is put in, its pcurve the straight run across. Uses that
+/// stop short of the point, within what they and their vertex are known to,
+/// are closed the same way along the row they stop on. A wire
 /// whose images break anywhere else (an image a period off its neighbours,
 /// which the mesher folds back) has no run to trust, and comes back as it
 /// is, as does one with a use that has no image on `surface`.
@@ -229,7 +231,7 @@ pub fn closed_at_poles(
         };
         ends.push((planar.point_at(t_start, tol)?, planar.point_at(t_end, tol)?));
     }
-    let collapses = |from: Point2, to: Point2| -> bool {
+    let stays = |from: Point2, to: Point2, reach: f64| -> bool {
         let Ok(at) = geometry.point_at(from.x, from.y, tol) else {
             return false;
         };
@@ -238,8 +240,29 @@ pub fn closed_at_poles(
             let p = Point2::new(from.x + (to.x - from.x) * s, from.y + (to.y - from.y) * s);
             geometry
                 .point_at(p.x, p.y, tol)
-                .is_ok_and(|q| q.distance(at) <= tol.confusion())
+                .is_ok_and(|q| q.distance(at) <= reach)
         })
+    };
+    // Whether the run from `from` to `to` stays at one point: to the
+    // confusion distance, or to `known`, as far as the edges and the vertex
+    // meeting there are known to. A file's meridians may stop short of a
+    // pole, their vertex holding the gap, on a row that is a small circle
+    // round it. Past the confusion distance the whole row or column the run
+    // lies along must stay as near, or a loose vertex would make a pole of
+    // any miss between two images.
+    let collapses = |from: Point2, to: Point2, known: f64| -> bool {
+        if stays(from, to, tol.confusion()) {
+            return true;
+        }
+        let along_u = (to.x - from.x).abs() * (vb - va).abs();
+        let along_v = (to.y - from.y).abs() * (ub - ua).abs();
+        let (a, b) = if along_u >= along_v {
+            (Point2::new(ua, from.y), Point2::new(ub, from.y))
+        } else {
+            (Point2::new(from.x, va), Point2::new(from.x, vb))
+        };
+        let middle = Point2::new(f64::midpoint(a.x, b.x), f64::midpoint(a.y, b.y));
+        stays(from, to, known) && stays(middle, a, known) && stays(middle, b, known)
     };
     // Each junction: whether the images meet there, or which pole run
     // closes it.
@@ -270,7 +293,14 @@ pub fn closed_at_poles(
         ) else {
             return Ok(edges.to_vec());
         };
-        if arriving.node() != leaving.node() || !collapses(from, to) {
+        // Two points each known to a tolerance stand within twice it.
+        let mut known = tol.confusion();
+        for shape in [edge, &edges[j], &arriving] {
+            if let Some(tolerance) = model.tolerance_of(shape)? {
+                known = known.max(2.0 * tolerance.get());
+            }
+        }
+        if arriving.node() != leaving.node() || !collapses(from, to, known) {
             return Ok(edges.to_vec());
         }
         runs.push(Some((arriving, from, to)));

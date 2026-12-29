@@ -726,6 +726,22 @@ fn square_edges(model: &mut Model) -> Vec<Shape> {
 /// wire comes back as it was.
 #[test]
 fn a_small_chart_miss_whose_ends_meet_in_space_lays_no_pole() {
+    lays_no_pole(6e-8, T.confusion());
+}
+
+/// The same patch, two of its images a tenth of a millimetre apart and its
+/// vertices known to a hair more: the ends stand within
+/// what the vertex is known to, but the chart does not collapse there, so
+/// the miss is the file's and no pole.
+#[test]
+fn a_miss_within_a_loose_vertex_lays_no_pole_where_the_chart_does_not_collapse() {
+    lays_no_pole(1e-4, 1.001e-4);
+}
+
+/// Asks [`closed_at_poles`] about a square's ring on a flat patch, two of
+/// its images `miss` apart in the chart and in space, its vertices known
+/// to `known`: the ring comes back as it was.
+fn lays_no_pole(miss: f64, known: f64) {
     use ogeom_geom::{BSplineSurface, Line2d, SurfaceGeometry};
     use ogeom_math::{ControlGrid, KnotVector, Point2};
     let side = 0.025;
@@ -750,9 +766,10 @@ fn a_small_chart_miss_whose_ends_meet_in_space_lays_no_pole() {
     let corners = [(0.0, 0.0), (side, 0.0), (side, side), (0.0, side)];
     let vertices: Vec<Shape> = corners
         .iter()
-        .map(|&(x, y)| model.add_vertex(VertexData::new(Point::new(x, y, 0.0))))
+        .map(|&(x, y)| {
+            model.add_vertex(VertexData::with_tolerance(Point::new(x, y, 0.0), known).unwrap())
+        })
         .collect();
-    let miss = 6e-8;
     let edges: Vec<Shape> = (0..4)
         .map(|i| {
             let (a, b) = (corners[i], corners[(i + 1) % 4]);
@@ -792,6 +809,98 @@ fn a_small_chart_miss_whose_ends_meet_in_space_lays_no_pole() {
     for (got, given) in closed.iter().zip(&edges) {
         assert!(got.is_same(given));
     }
+}
+
+/// A quarter of a unit sphere bounded by half its equator and two
+/// meridians that stop 1.8e-6 short of the pole, their shared vertex at the
+/// pole holding the gap, as a file's arcs do. The row of the chart they
+/// stop on is a circle of that radius, not a point, and the run across it
+/// is within what the vertex is known to: a pole run closes the ring there,
+/// and the face is valid and of the quarter's area, π.
+#[test]
+fn meridians_stopping_short_of_a_pole_close_across_it() {
+    use core::f64::consts::{FRAC_PI_2, PI};
+    use ogeom_geom::{CircleCurve, Line2d, SphereSurface, SurfaceGeometry};
+    use ogeom_math::{Circle, Direction, Point2, Sphere, Vector};
+    let short = 1.8e-6;
+    let mut model = Model::new();
+    let sphere: SurfaceGeometry =
+        SphereSurface::new(Sphere::new(Frame::WORLD, 1.0, T).unwrap()).into();
+    let surface = model.geometry_mut().add_surface(sphere);
+    let east = model.add_vertex(VertexData::new(Point::new(1.0, 0.0, 0.0)));
+    let west = model.add_vertex(VertexData::new(Point::new(-1.0, 0.0, 0.0)));
+    let pole = model
+        .add_vertex(VertexData::with_tolerance(Point::new(0.0, 0.0, 1.0), 1.1 * short).unwrap());
+    let equator: Curve = CircleCurve::new(Circle::new(Frame::WORLD, 1.0, T).unwrap()).into();
+    // A meridian from the equator at `x` to the pole, by its latitude.
+    let meridian = |x: f64| -> Curve {
+        let frame = Frame::new(
+            Point::ORIGIN,
+            Direction::new(Vector::new(0.0, -x, 0.0), T).unwrap(),
+            Direction::new(Vector::new(x, 0.0, 0.0), T).unwrap(),
+            T,
+        )
+        .unwrap();
+        CircleCurve::new(Circle::new(frame, 1.0, T).unwrap()).into()
+    };
+    let top = FRAC_PI_2 - short;
+    let mut edge = |curve: Curve, end: f64, from: &Shape, to: &Shape, image: [Point2; 2]| {
+        let edge = make_edge_between(&mut model, curve, (0.0, end), from, to, T)
+            .unwrap()
+            .shape;
+        attach_pcurve(
+            &mut model,
+            &edge,
+            Line2d::segment(image[0], image[1], T).unwrap().into(),
+            surface,
+            Location::identity(),
+            (0.0, end),
+        )
+        .unwrap();
+        edge
+    };
+    let ring = [
+        edge(
+            equator,
+            PI,
+            &east,
+            &west,
+            [Point2::ORIGIN, Point2::new(PI, 0.0)],
+        ),
+        edge(
+            meridian(-1.0),
+            top,
+            &west,
+            &pole,
+            [Point2::new(PI, 0.0), Point2::new(PI, top)],
+        ),
+        edge(
+            meridian(1.0),
+            top,
+            &east,
+            &pole,
+            [Point2::ORIGIN, Point2::new(0.0, top)],
+        )
+        .reversed(),
+    ];
+    let closed = closed_at_poles(&mut model, surface, &ring, T).unwrap();
+    assert_eq!(closed.len(), 4, "a pole run is laid across the short row");
+    let wire = make_wire(&mut model, &closed, T).unwrap().shape;
+    let face = make_face_on(&mut model, surface, &[wire], T).unwrap().shape;
+    let diagnosis = crate::check(&model, &face, T).unwrap();
+    assert!(diagnosis.is_valid(), "{:?}", diagnosis.problems);
+    let area = crate::surface_properties(
+        &model,
+        &face,
+        ogeom_mesh::Deflection::with_chord(1e-4).unwrap(),
+        T,
+    )
+    .unwrap()
+    .mass;
+    // The cap left open round the pole is of the order of `short` squared;
+    // a mesh within the chord asked is within the chord of the area, over a
+    // curvature and an area of the order of one.
+    assert!((area - PI).abs() < 1e-3, "{area}");
 }
 
 #[test]
