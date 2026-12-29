@@ -1,0 +1,1 @@
+- **Fixed: a pin's foot rounds where it crosses the seam of a plate's top and its round.** The pin meets the round in a fitted curve that closes under the plate's top, of which the solid keeps an arc. The round was marched over the whole turn and refused; it is marched on the arc, carried a few radii past its ends.

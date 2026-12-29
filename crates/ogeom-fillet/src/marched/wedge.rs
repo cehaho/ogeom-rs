@@ -83,10 +83,14 @@ fn marched_fillet_by(
         closed,
         loops,
         march_guide,
+        carried,
     } = marched_seat_over(model, solid, edge, radius, span, tol)?;
     let held = HELD_TO_CREASE.with(core::cell::Cell::get) && !closed;
-    let (guide, guide_range) =
-        run_out_guide(guide, guide_range, closed, [&first, &second], radius, tol)?;
+    let (guide, guide_range) = if carried {
+        (guide, guide_range)
+    } else {
+        run_out_guide(guide, guide_range, closed, [&first, &second], radius, tol)?
+    };
     let (guide, guide_range) = match &guide {
         Curve::BSpline(spline) if held => {
             let (lo, hi) = spline.domain();
