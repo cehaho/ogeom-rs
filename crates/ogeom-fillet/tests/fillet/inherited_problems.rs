@@ -43,10 +43,9 @@ fn volume(model: &Model, solid: &Shape) -> f64 {
         .mass
 }
 
-/// A block 20 × 20 × 10 bored through about (4, 4), radius 2, the vertex of
-/// the bore's lower rim lifted a hundredth off the curves that end at it.
-/// Every node is its own, as an imported body's are.
-fn block_with_a_broken_rim(model: &mut Model) -> Shape {
+/// A block 20 × 20 × 10 bored through about (4, 4), radius 2. Every node is
+/// its own, as an imported body's are.
+fn bored_block(model: &mut Model) -> Shape {
     let block = ogeom_algo::make_box(model, Frame::WORLD, (20.0, 20.0, 10.0), T)
         .unwrap()
         .shape;
@@ -56,9 +55,15 @@ fn block_with_a_broken_rim(model: &mut Model) -> Shape {
         .shape;
     let bored = ogeom_bool::cut(model, &block, &bore, T).unwrap().shape;
     let bored = explore_unique(model, &bored, ShapeType::Solid).unwrap()[0].clone();
-    let solid = ogeom_algo::baked_where_placed(model, &bored, T)
+    ogeom_algo::baked_where_placed(model, &bored, T)
         .unwrap()
-        .shape;
+        .shape
+}
+
+/// [`bored_block`], the vertex of the bore's lower rim lifted a hundredth
+/// off the curves that end at it.
+fn block_with_a_broken_rim(model: &mut Model) -> Shape {
+    let solid = bored_block(model);
     let rim = edge_where(model, &solid, &|p| {
         ((p.x - 4.0).hypot(p.y - 4.0) - 2.0).abs() < 1e-9 && p.z.abs() < 1e-9
     });
@@ -94,4 +99,36 @@ fn a_round_far_from_a_broken_face_keeps_the_input_s_problems_and_no_more() {
     let want = (1.0 - core::f64::consts::FRAC_PI_4) * 20.0;
     // Exact faces: both volumes come from their closed forms, rounded.
     assert!((taken - want).abs() <= 1e-8, "{taken} against {want}");
+}
+
+/// The three edges of the corner across from the broken rim rounded 1, their
+/// tools taking one ball and applied by a boolean that copies every face it
+/// leaves alone: they take off as much as from the same block with its rim
+/// whole, and the broken one keeps its problems and no others.
+#[test]
+fn a_ball_corner_far_from_a_broken_face_takes_off_what_it_takes_off_a_whole_block() {
+    let corner = [(20.0, 10.0, 10.0), (20.0, 20.0, 5.0), (10.0, 20.0, 10.0)];
+    let rounded = |model: &mut Model, solid: &Shape| {
+        let edges = corner
+            .map(|(x, y, z)| edge_where(model, solid, &|p| p.distance(Point::new(x, y, z)) < 1e-9));
+        let built = BlendRequest::new()
+            .round(edges, 1.0)
+            .build(model, solid, T)
+            .unwrap()
+            .shape;
+        let taken = volume(model, solid) - volume(model, &built);
+        (taken, problems(model, &built))
+    };
+    let mut whole = Model::new();
+    let sound = bored_block(&mut whole);
+    let (want, none) = rounded(&mut whole, &sound);
+    assert!(none.is_empty(), "{none:?}");
+    let mut model = Model::new();
+    let solid = block_with_a_broken_rim(&mut model);
+    let before = problems(&model, &solid);
+    let (got, after) = rounded(&mut model, &solid);
+    assert_eq!(after, before);
+    // One construction on faces the lifted vertex does not bound: equal but
+    // for rounding.
+    assert!((got - want).abs() <= 1e-8, "{got} against {want}");
 }

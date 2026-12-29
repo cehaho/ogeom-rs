@@ -264,9 +264,12 @@ fn incoming() -> Option<std::rc::Rc<Incoming>> {
 
 /// The problems of `found` that are the blend's own: all of them, less
 /// those the solid being held ([`holding`]) already had on the same
-/// sub-shape, said the same way.
+/// sub-shape, said the same way, or on the one `history` made the
+/// problem's sub-shape an exact copy of, said alike but for the figures (a
+/// copy's edges may be numbered from another).
 fn own_problems(
     found: ogeom_algo::Diagnosis,
+    history: Option<&ogeom_algo::History>,
     tol: Tolerances,
 ) -> OgeomResult<Vec<ogeom_algo::Problem>> {
     let mut problems = found.problems;
@@ -274,9 +277,35 @@ fn own_problems(
         && let Some(incoming) = incoming()
     {
         let had = incoming.problems(tol)?;
-        problems.retain(|p| !had.iter().any(|h| h.at.is_same(&p.at) && h.what == p.what));
+        let worded =
+            |what: &str| -> String { what.chars().filter(|c| !c.is_ascii_digit()).collect() };
+        problems.retain(|p| {
+            !had.iter().any(|h| {
+                (h.at.is_same(&p.at) && h.what == p.what)
+                    || (history
+                        .and_then(|history| history.copy_of(&h.at))
+                        .is_some_and(|copy| copy.is_same(&p.at))
+                        && worded(&h.what) == worded(&p.what))
+            })
+        });
     }
     Ok(problems)
+}
+
+/// Whether the kernel's check finds nothing on what tools applied to a
+/// solid built, less what the solid being held ([`holding`]) already was:
+/// `built`'s history tells the copies the booleans made of its faces.
+///
+/// # Errors
+///
+/// As checking the solids.
+pub(super) fn built_soundly(
+    model: &Model,
+    built: &ogeom_algo::Built,
+    tol: Tolerances,
+) -> OgeomResult<bool> {
+    let found = ogeom_algo::check(model, &built.shape, tol)?;
+    Ok(own_problems(found, Some(&built.history), tol)?.is_empty())
 }
 
 /// The built solid's own guards: the kernel's check, and no two faces folded
@@ -300,7 +329,7 @@ pub(super) fn solid_fits_over(
     tol: Tolerances,
 ) -> OgeomResult<()> {
     let found = ogeom_algo::check(model, solid, tol)?;
-    let own = own_problems(found, tol)?;
+    let own = own_problems(found, None, tol)?;
     if !own.is_empty() {
         ogeom_bail!(Construction, "the blended solid fails its check: {own:?}");
     }
