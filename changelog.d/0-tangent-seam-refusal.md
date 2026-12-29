@@ -1,0 +1,1 @@
+- **Fixed: a concave round whose contact crosses a tangent seam is refused by that name.** Where the face beside a curved crease narrows to a corner against a smooth seam, the ball touches the face across the seam. The round was refused as laying its fill over nothing; the refusal now names the seam and where across it the contact lands.

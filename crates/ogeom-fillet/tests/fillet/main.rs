@@ -122,6 +122,7 @@ mod stopped_ball;
 mod swallowtail;
 mod switch_over;
 mod tangent_chain;
+mod tangent_seam;
 mod tangent_seat;
 mod tee_crease;
 mod two_cylinders;
