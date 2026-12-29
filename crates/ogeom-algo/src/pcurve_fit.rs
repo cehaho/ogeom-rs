@@ -185,7 +185,8 @@ impl Landing {
 }
 
 /// Lands afresh the samples `taken` on their seeds' word, where the
-/// widest of them is not as near as the surface comes.
+/// widest of them sits past `believed` and is not as near as the surface
+/// comes.
 ///
 /// A seeded landing can hold on to a foot the curve has left for a nearer
 /// one, farther off at each sample. The widest is landed without its seed:
@@ -195,6 +196,7 @@ fn ask_the_widest(
     surface: &SurfaceGeometry,
     points: &[Point],
     taken: &[usize],
+    believed: f64,
     trace: &mut [ogeom_math::Point2],
     offs: &mut [f64],
     tol: Tolerances,
@@ -205,6 +207,7 @@ fn ask_the_widest(
     let widest = taken
         .iter()
         .copied()
+        .filter(|&i| offs[i] > believed)
         .max_by(|&a, &b| offs[a].total_cmp(&offs[b]));
     let Some(widest) = widest else {
         return Ok(());
@@ -334,7 +337,7 @@ pub fn fit_projected_pcurve_aimed(
         let p = curve.point_at(t, tol)?;
         let landing = land(surface, p, previous, tol)?;
         previous = Some(landing);
-        if landing.seeded && landing.off > tol.confusion() * SOUND {
+        if landing.seeded && landing.off > tol.confusion() {
             taken.push(i);
         }
         parameters.push(t);
@@ -342,7 +345,12 @@ pub fn fit_projected_pcurve_aimed(
         points.push(p);
         offs.push(landing.off);
     }
-    ask_the_widest(surface, &points, &taken, &mut trace, &mut offs, tol)?;
+    // Believed up to where a sound landing sits, or up to the cap: a seed
+    // can lead to an offset well inside the one and past the other.
+    let believed = cap.min(tol.confusion() * SOUND);
+    ask_the_widest(
+        surface, &points, &taken, believed, &mut trace, &mut offs, tol,
+    )?;
     retry_stalled(surface, &points, &mut trace, &mut offs, tol);
     // The cap separates a file's own slop from an edge paired with the
     // wrong surface. Slop is routinely a micron or two and reaches a third
@@ -1557,6 +1565,50 @@ mod tests {
             "every sample lands on the patch: {worst_off:.3e}"
         );
         assert!(met && error < 1e-4, "and the fit keeps to it: {error:.3e}");
+    }
+
+    /// A curve on a creased patch, running a hair from the crease from one
+    /// side onto the other, asked at a cap of a hundred confusions: seeded on
+    /// the first side the projection keeps to it, farther off at each sample
+    /// but never past the slop a seed is trusted with, and stands 5e-5 off a
+    /// curve that is on the patch. Beside it, the same curve lifted off
+    /// both sides by more than the cap is refused at the distance it
+    /// stands.
+    #[test]
+    fn a_curve_on_its_surface_is_not_refused_for_a_sample_its_seed_misled() {
+        use ogeom_geom::BSplineCurve;
+        use ogeom_math::{KnotVector, Point, Vector};
+        let (patch, along, _) = creased_patch();
+        let cap = T.confusion() * 100.0;
+        let fitted = |lift: f64| {
+            let lift = Vector::new(0.0, -lift, 0.0);
+            // Across the crease between two of the fit's samples.
+            let curve: Curve = BSplineCurve::new(
+                KnotVector::new(vec![0.0, 0.0, 0.253, 1.0, 1.0], 1).unwrap(),
+                vec![
+                    Point::new(1.0, 2e-5, 0.0) + lift,
+                    Point::new(3.0, 0.0, 0.0) + lift,
+                    Point::new(9.0, 0.0, 0.0) + along * 6e-5 + lift,
+                ],
+                T,
+            )
+            .unwrap()
+            .into();
+            super::fit_projected_pcurve_within(&curve, (0.0, 1.0), &patch, cap, T).unwrap()
+        };
+        match fitted(0.0) {
+            CappedFit::Fitted((_, _, _, worst_off, _)) => {
+                assert!(worst_off <= T.confusion(), "{worst_off:e}");
+            }
+            CappedFit::TooFar(off) => panic!("refused at {off:e}, on its surface"),
+        }
+        // Moved out past the crease, the farthest point is one over it: the
+        // whole lift from it.
+        let lift = 1e-3;
+        match fitted(lift) {
+            CappedFit::Fitted(_) => panic!("a curve {lift} off its surface is within {cap:e}"),
+            CappedFit::TooFar(off) => assert!((off - lift).abs() < 1e-5, "{off:e}"),
+        }
     }
 
     /// A direction is weak by what crossing it moves, not by its neighbour.
