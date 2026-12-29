@@ -71,6 +71,11 @@ pub(crate) fn chart_of(surface: &SurfaceGeometry, p: Point) -> Option<ogeom_math
 /// reseed is judged against), so a guess that wandered into the wrong
 /// basin, or a first sample with no predecessor, still pays for the grid.
 ///
+/// The bar is a hundredth of a millimetre, or the seed's own where that is
+/// wider ([`Landing::bar`]): a file whose edges sit farther than that off
+/// their patches would fail the fixed bar at every sample and pay two grids
+/// for each.
+///
 /// The seed comes with how far off the surface its own sample sat. A curve
 /// runs about as far off its surface at neighbouring samples, so a landing
 /// much farther off than its seed's is a projection that left the basin
@@ -82,9 +87,9 @@ pub(crate) fn chart_of(surface: &SurfaceGeometry, p: Point) -> Option<ogeom_math
 fn land(
     surface: &SurfaceGeometry,
     p: Point,
-    seed: Option<(ogeom_math::Point2, f64)>,
+    seed: Option<Landing>,
     tol: Tolerances,
-) -> OgeomResult<(ogeom_math::Point2, f64)> {
+) -> OgeomResult<Landing> {
     if let Some(uv) = chart_of(surface, p) {
         let lifted = surface.point_at(uv.x, uv.y, tol)?;
         let off = p.distance(lifted);
@@ -100,35 +105,34 @@ fn land(
             let exact = ogeom_math::Point2::new(uv.x, l.z.atan2(l.x.hypot(l.y)));
             let nearer = p.distance(surface.point_at(exact.x, exact.y, tol)?);
             if nearer < off {
-                return Ok((exact, nearer));
+                return Ok(Landing::afresh(exact, nearer));
             }
         }
-        return Ok((uv, off));
+        return Ok(Landing::afresh(uv, off));
     }
-    let near = seed.and_then(|(luv, _)| {
-        crate::measure::project_on_surface_from(surface, p, (luv.x, luv.y), tol).ok()
-    });
-    if let Some(close) = near.filter(|f| f.distance <= tol.confusion() * 1e5) {
-        let seed_off = seed.map_or(0.0, |(_, off)| off);
-        let seeded = (
-            ogeom_math::Point2::new(close.parameters.0, close.parameters.1),
-            close.distance,
-        );
-        if close.distance <= 2.0 * seed_off + tol.confusion() * 10.0 {
-            return Ok(seeded);
+    if let Some(seed) = seed
+        && let Ok(close) =
+            crate::measure::project_on_surface_from(surface, p, (seed.uv.x, seed.uv.y), tol)
+        && close.distance <= seed.bar.max(tol.confusion() * SOUND)
+    {
+        let uv = ogeom_math::Point2::new(close.parameters.0, close.parameters.1);
+        if close.distance <= 2.0 * seed.off + tol.confusion() * 10.0 {
+            return Ok(Landing {
+                uv,
+                off: close.distance,
+                bar: seed.bar,
+                seeded: true,
+            });
         }
         let grid = crate::measure::project_on_surface(surface, p, 24, tol)?;
         return Ok(if grid.distance < close.distance {
-            (
-                ogeom_math::Point2::new(grid.parameters.0, grid.parameters.1),
-                grid.distance,
-            )
+            Landing::found(&grid)
         } else {
-            seeded
+            Landing::afresh(uv, close.distance)
         });
     }
     let mut projection = crate::measure::project_on_surface(surface, p, 24, tol)?;
-    if projection.distance > tol.confusion() * 1e5 {
+    if projection.distance > tol.confusion() * SOUND {
         // A miss this large on a spline surface is more often a projection
         // stuck in the wrong basin than real slop; seed denser before
         // believing it.
@@ -137,10 +141,85 @@ fn land(
             projection = denser;
         }
     }
-    Ok((
-        ogeom_math::Point2::new(projection.parameters.0, projection.parameters.1),
-        projection.distance,
-    ))
+    Ok(Landing::found(&projection))
+}
+
+/// How far off its surface a sample may sit and still be convincingly on
+/// it, in confusions: a hundredth of a millimetre at unit scale.
+const SOUND: f64 = 1e5;
+
+/// Where a point of a curve landed on a surface.
+#[derive(Debug, Clone, Copy)]
+struct Landing {
+    /// Its chart position.
+    uv: ogeom_math::Point2,
+    /// How far off the surface the point sat.
+    off: f64,
+    /// How far off the surface a landing seeded from this one may sit and
+    /// be believed, past [`SOUND`]: twice what the last landing asked of the
+    /// grid sat. A seeded landing hands on the bar it was held to, so a run
+    /// of them cannot drift away twice as far at each step.
+    bar: f64,
+    /// Whether the seed alone found it.
+    seeded: bool,
+}
+
+impl Landing {
+    /// A landing no seed is trusted for.
+    const fn afresh(uv: ogeom_math::Point2, off: f64) -> Self {
+        Self {
+            uv,
+            off,
+            bar: 2.0 * off,
+            seeded: false,
+        }
+    }
+
+    /// [`Landing::afresh`], where the grid's projection found it.
+    const fn found(projection: &crate::measure::SurfaceProjection) -> Self {
+        Self::afresh(
+            ogeom_math::Point2::new(projection.parameters.0, projection.parameters.1),
+            projection.distance,
+        )
+    }
+}
+
+/// Lands afresh the samples `taken` on their seeds' word, where the
+/// widest of them is not as near as the surface comes.
+///
+/// A seeded landing can hold on to a foot the curve has left for a nearer
+/// one, farther off at each sample. The widest is landed without its seed:
+/// where that lands no nearer, the curve stands that far off and the rest
+/// are believed with it; where it does, each is landed afresh.
+fn ask_the_widest(
+    surface: &SurfaceGeometry,
+    points: &[Point],
+    taken: &[usize],
+    trace: &mut [ogeom_math::Point2],
+    offs: &mut [f64],
+    tol: Tolerances,
+) -> OgeomResult<()> {
+    // Nearer by a part in a thousand is another foot; by less, the same one
+    // refined from elsewhere.
+    const NEARER: f64 = 0.999;
+    let widest = taken
+        .iter()
+        .copied()
+        .max_by(|&a, &b| offs[a].total_cmp(&offs[b]));
+    let Some(widest) = widest else {
+        return Ok(());
+    };
+    if land(surface, points[widest], None, tol)?.off >= offs[widest] * NEARER {
+        return Ok(());
+    }
+    for &i in taken {
+        let afresh = land(surface, points[i], None, tol)?;
+        if afresh.off < offs[i] {
+            trace[i] = afresh.uv;
+            offs[i] = afresh.off;
+        }
+    }
+    Ok(())
 }
 
 /// A sample of the curve landed on the surface: the parameter, the point,
@@ -247,18 +326,23 @@ pub fn fit_projected_pcurve_aimed(
     let mut trace = Vec::with_capacity(SAMPLES + 1);
     let mut points = Vec::with_capacity(SAMPLES + 1);
     let mut offs = Vec::with_capacity(SAMPLES + 1);
-    let mut previous: Option<(ogeom_math::Point2, f64)> = None;
+    let mut previous: Option<Landing> = None;
+    let mut taken = Vec::new();
     for i in 0..=SAMPLES {
         #[allow(clippy::cast_precision_loss)]
         let t = range.0 + (range.1 - range.0) * i as f64 / SAMPLES as f64;
         let p = curve.point_at(t, tol)?;
-        let (uv, off) = land(surface, p, previous, tol)?;
-        previous = Some((uv, off));
+        let landing = land(surface, p, previous, tol)?;
+        previous = Some(landing);
+        if landing.seeded && landing.off > tol.confusion() * SOUND {
+            taken.push(i);
+        }
         parameters.push(t);
-        trace.push(uv);
+        trace.push(landing.uv);
         points.push(p);
-        offs.push(off);
+        offs.push(landing.off);
     }
+    ask_the_widest(surface, &points, &taken, &mut trace, &mut offs, tol)?;
     retry_stalled(surface, &points, &mut trace, &mut offs, tol);
     // The cap separates a file's own slop from an edge paired with the
     // wrong surface. Slop is routinely a micron or two and reaches a third
@@ -482,7 +566,15 @@ pub fn fit_projected_pcurve_aimed(
             let before = trace[index - 1];
             let after = trace[index];
             let p = curve.point_at(tm, tol).ok()?;
-            let (mut uv, off) = land(surface, p, Some((before, offs[index - 1])), tol).ok()?;
+            // Between two samples the curve sits about as far off as at
+            // them: past that by a tenth, the grid is asked.
+            let seed = Landing {
+                uv: before,
+                off: offs[index - 1],
+                bar: 1.1 * offs[index - 1].max(offs[index]),
+                seeded: true,
+            };
+            let Landing { mut uv, off, .. } = land(surface, p, Some(seed), tol).ok()?;
             if spans.0 > 0.0 {
                 while uv.x - before.x > spans.0 * 0.5 {
                     uv.x -= spans.0;
@@ -508,7 +600,9 @@ pub fn fit_projected_pcurve_aimed(
             let reach = before.distance(after).max(f64::EPSILON);
             let mid =
                 ogeom_math::Point2::new(0.5 * (before.x + after.x), 0.5 * (before.y + after.y));
-            let sound = offs[index - 1].max(offs[index]).max(tol.confusion() * 1e5);
+            let sound = offs[index - 1]
+                .max(offs[index])
+                .max(tol.confusion() * SOUND);
             (off <= 2.0 * sound && mid.distance(uv) <= reach).then_some((tm, p, uv, off))
         };
     let deviation = |fitted: &ogeom_geom::fit::Fitted<ogeom_geom::BSpline2d>,
@@ -1064,7 +1158,7 @@ fn retry_stalled(
     offs: &mut [f64],
     tol: Tolerances,
 ) {
-    let sound = tol.confusion() * 1e5;
+    let sound = tol.confusion() * SOUND;
     if offs.iter().all(|off| *off <= sound) {
         return;
     }
@@ -1294,6 +1388,63 @@ mod tests {
         retry_stalled(&cone, &[points[2], adrift], &mut honest, &mut misses, T);
         assert_eq!(honest[1], was[1]);
         assert!((misses[1] - 0.5).abs() < 1e-12);
+    }
+
+    /// Two flat sides meeting in an acute crease along `x`, at `v = 0.3`: one
+    /// over `y > 0` in the plane `z = 0`, the other leaving it at 60°.
+    /// Returned with the second side's direction off the crease and its
+    /// normal into the wedge.
+    fn creased_patch() -> (SurfaceGeometry, ogeom_math::Vector, ogeom_math::Vector) {
+        use ogeom_geom::BSplineSurface;
+        use ogeom_math::{ControlGrid, KnotVector, Point, Vector};
+        let (sin, cos) = core::f64::consts::FRAC_PI_3.sin_cos();
+        let control = [0.0, 10.0]
+            .into_iter()
+            .flat_map(|x| {
+                [
+                    Point::new(x, 1.0, 0.0),
+                    Point::new(x, 0.0, 0.0),
+                    Point::new(x, cos, sin),
+                ]
+            })
+            .collect();
+        let patch = BSplineSurface::new(
+            KnotVector::new(vec![0.0, 0.0, 1.0, 1.0], 1).unwrap(),
+            KnotVector::new(vec![0.0, 0.0, 0.3, 1.0, 1.0], 1).unwrap(),
+            &ControlGrid::new(control, 2, 3).unwrap(),
+            T,
+        )
+        .unwrap()
+        .into();
+        (
+            patch,
+            Vector::new(0.0, cos, sin),
+            Vector::new(0.0, sin, -cos),
+        )
+    }
+
+    /// A curve in the wedge of a crease, two hundredths of a millimetre off
+    /// the second side, that starts a hair nearer the first and runs away
+    /// from it: the foot on the first side stays a foot, farther at each
+    /// sample, while the curve keeps its distance from the second. It is
+    /// stated at that distance, not at the wider one its first foot leads
+    /// to.
+    #[test]
+    fn a_curve_leaving_its_first_foot_for_a_nearer_one_states_the_nearer() {
+        use ogeom_geom::LineCurve;
+        use ogeom_math::{Point, Vector};
+        let (patch, along, inward) = creased_patch();
+        let off = 0.02;
+        // At `off / tan 30°` along the second side the first stands as near.
+        let level = off * 3.0_f64.sqrt();
+        let at =
+            |x: f64, s: f64| Point::ORIGIN + Vector::new(x, 0.0, 0.0) + along * s + inward * off;
+        let (from, to) = (at(1.0, level - 1e-3), at(9.0, level + 0.05));
+        let edge: Curve = LineCurve::segment(from, to, T).unwrap().into();
+        let (_, _, _, worst_off, _) =
+            fit_projected_pcurve(&edge, (0.0, from.distance(to)), &patch, T).unwrap();
+        // The projections converge to well under the confusion distance.
+        assert!((worst_off - off).abs() < 1e-7, "{worst_off}");
     }
 
     /// A curve leaving a patch's collapsed row lands where it runs, not
