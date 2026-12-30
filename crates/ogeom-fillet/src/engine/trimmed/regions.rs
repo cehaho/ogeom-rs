@@ -419,6 +419,12 @@ pub(super) enum Key {
     /// shared by its faces), between the sheet's points `.2` and `.3`, the
     /// lesser first.
     Piece(usize, Id, usize, usize),
+    /// The piece of a rolled run's contact that takes over, on face `.0`,
+    /// the contact of edge `.1` between the sheet's points `.2` and `.3`,
+    /// the lesser first. Not the [`Piece`](Self::Piece) between the same
+    /// two points: round a closed rim with one run, the rim's own contact
+    /// goes the other way round between them.
+    Taken(usize, Id, usize, usize),
     /// A contact on a consumed face, between two of the sheet's points,
     /// shared by the strips meeting along it; the last its middle's index
     /// among the middles, which tells apart the two ways round a loop.
