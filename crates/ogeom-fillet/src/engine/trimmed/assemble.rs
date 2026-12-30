@@ -1057,7 +1057,7 @@ pub(super) fn assemble_widened(
         let mut pieces = Vec::with_capacity(hops.len());
         for (a, b, bi) in hops {
             let strip = &bevels[bi];
-            if !flush(face, &strip.section, a, b, tol)? {
+            if !flush(face, &strip.section, a, b, facet_planes.is_empty(), tol)? {
                 return Ok(None);
             }
             pieces.push(section(
