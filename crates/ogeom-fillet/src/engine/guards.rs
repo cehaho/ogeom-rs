@@ -210,19 +210,45 @@ impl Incoming {
         Ok(self.problems.get().map_or(&[], Vec::as_slice))
     }
 
-    /// Whether edge `e` stands in the solid between faces `a` and `b`.
-    fn joins(&self, e: &Shape, a: &Shape, b: &Shape) -> OgeomResult<bool> {
-        for held in explore_unique(&self.model, &self.solid, ShapeType::Edge)? {
-            if held.is_same(e) {
-                let faces =
-                    ogeom_topo::ancestors_of(&self.model, &self.solid, &held, ShapeType::Face)?;
-                return Ok(
-                    faces.len() == 2 && [a, b].iter().all(|f| faces.iter().any(|g| g.is_same(f)))
-                );
+    /// Whether two of the solid's faces lie folded flat on one another
+    /// along an edge through `at`.
+    fn folded_through(&self, at: Point, tol: Tolerances) -> OgeomResult<bool> {
+        for e in explore_unique(&self.model, &self.solid, ShapeType::Edge)? {
+            let faces = ogeom_topo::ancestors_of(&self.model, &self.solid, &e, ShapeType::Face)?;
+            let [a, b] = faces.as_slice() else {
+                continue;
+            };
+            let Some((curve, range)) = ogeom_algo::placed_edge_curve(&self.model, &e, tol)? else {
+                continue;
+            };
+            let t = super::trimmed::param_on(&curve, range, at, tol)?;
+            if curve.point_at(t, tol)?.distance(at) <= tol.confusion()
+                && folded_flat(&self.model, a, b, at, tol)?
+            {
+                return Ok(true);
             }
         }
         Ok(false)
     }
+}
+
+/// Whether faces `a` and `b`, meeting at `at`, lie folded flat on one
+/// another there: of kinds that may coincide, facing opposite ways. Read at
+/// the edge: a face's normal at its own middle says nothing of how it meets
+/// a neighbour (a half drum's wall faces away from the flat it meets
+/// square).
+fn folded_flat(
+    model: &Model,
+    a: &Shape,
+    b: &Shape,
+    at: Point,
+    tol: Tolerances,
+) -> OgeomResult<bool> {
+    let (na, nb) = (
+        normal_near(model, a, at, tol)?,
+        normal_near(model, b, at, tol)?,
+    );
+    Ok(na.dot(nb) < -1.0 + tol.angular() && may_coincide(model, a, b))
 }
 
 std::thread_local! {
@@ -234,8 +260,9 @@ std::thread_local! {
 /// `run` with every guard on a finished solid held to what the blend did,
 /// not to what `solid` already was: a problem the check finds on a
 /// sub-shape of `solid` left as it came (a face broken far from the edges
-/// asked) is the input's, and so is a fold between two of its faces along
-/// an edge they still share. Anything the blend built or changed is held
+/// asked) is the input's, and so is a fold two of its faces already make
+/// at the same place (a thin wall running out to nothing between two drums
+/// touching). Anything the blend built or changed is held
 /// to the whole check. Nested calls, on the pieces a route makes, keep the
 /// outermost solid.
 pub(crate) fn holding<T>(model: &mut Model, solid: &Shape, run: impl FnOnce(&mut Model) -> T) -> T {
@@ -336,23 +363,15 @@ pub(super) fn solid_fits_over(
     for e in explore_unique(model, solid, ShapeType::Edge)? {
         let faces = ogeom_topo::ancestors_of(model, solid, &e, ShapeType::Face)?;
         if let [a, b] = faces.as_slice() {
-            // Read at the edge: a face's normal at its own middle says
-            // nothing of how it meets a neighbour (a half drum's wall faces
-            // away from the flat it meets square).
             let Some((curve, (lo, hi))) = ogeom_algo::placed_edge_curve(model, &e, tol)? else {
                 continue;
             };
             let at = curve.point_at(f64::midpoint(lo, hi), tol)?;
-            let (na, nb) = (
-                normal_near(model, a, at, tol)?,
-                normal_near(model, b, at, tol)?,
-            );
-            if na.dot(nb) < -1.0 + tol.angular()
-                && may_coincide(model, a, b)
+            if folded_flat(model, a, b, at, tol)?
                 && !underside
                     .is_some_and(|(floor, wall)| separated_roof(model, floor, wall, a, b, tol))
                 && !match incoming() {
-                    Some(incoming) => incoming.joins(&e, a, b)?,
+                    Some(incoming) => incoming.folded_through(at, tol)?,
                     None => false,
                 }
             {
