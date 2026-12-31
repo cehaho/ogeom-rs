@@ -1,0 +1,2 @@
+- **Fixed: a round on a crease between two curved walls runs out where the walls go on meeting.**
+  - A round runs past the ends of an open crease along the crease's own curve, brought back onto its two walls. An exchange file may hold that curve in short cubic pieces whose curvature at the ends is off, and the run-out then bent away from the walls and the round was refused, down to a round rod's end shaped by a cylinder. Where the crease's curve does not lead along the walls, their meeting is now followed from the crease's ends.

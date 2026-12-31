@@ -97,10 +97,15 @@ pub(crate) fn continued_patch(
 /// hosts in the plane square to it there, and the curve is refitted
 /// through the crease's own points and those at their own parameters, so
 /// the crease keeps its parameters, its window and the full length of its
-/// continuation. A walk that stops short of the continuation's end (a host
-/// that ends first, a meeting that turns away) keeps `longer`: refitted
-/// over only what was walked, the continuation would end short, and a
-/// run-out past that end would have no guide.
+/// continuation. Where a sample of `longer` finds no meeting beside it, or
+/// the fit leaves the meeting between them (a crease short against its
+/// hosts' bend, or whose curvature at its ends a file's fit misstates),
+/// the meeting is followed from the crease's own ends instead
+/// ([`followed`]) and joined to the crease. A walk that stops short of the
+/// continuation's end either way (a host that ends first, a meeting that
+/// turns away) keeps `longer`: refitted over only what was walked, the
+/// continuation would end short, and a run-out past that end would have
+/// no guide.
 ///
 /// # Errors
 ///
@@ -157,9 +162,10 @@ pub(super) fn crease_continued(
     let settled = tol.confusion() * 0.01;
     let met = tol.confusion() * 0.1;
     // One point of the hosts' meeting, in the plane through `q` square to
-    // `along`, seeded from `q`'s projections onto each; `None` where the
-    // solve finds none there.
-    let onto_both = |q: Point, along: Vector| -> OgeomResult<Option<Point>> {
+    // `along`, seeded from `q`'s projections onto each, and the meeting's
+    // direction there, run the way of `along`; `None` where the solve finds
+    // none there.
+    let onto_both = |q: Point, along: Vector| -> OgeomResult<Option<(Point, Vector)>> {
         let [first, second] = hosts;
         let p1 = ogeom_algo::project_on_surface(first, q, SEED_GRID, tol)?;
         let p2 = ogeom_algo::project_on_surface(second, q, SEED_GRID, tol)?;
@@ -212,7 +218,16 @@ pub(super) fn crease_continued(
         }
         let p = first.point_at(x[0], x[1], tol)?;
         // A meeting a radius off the continuation is another branch of it.
-        Ok((p.distance(q) <= radius).then_some(p))
+        if p.distance(q) > radius {
+            return Ok(None);
+        }
+        let across = |surface: &SurfaceGeometry, u: f64, v: f64| -> OgeomResult<Vector> {
+            let (du, dv) = surface.d1_at(u, v, tol)?;
+            Ok(du.cross(dv))
+        };
+        let run = across(first, x[0], x[1])?.cross(across(second, x[2], x[3])?);
+        let run = run * run.dot(along).signum();
+        Ok((run.magnitude() > 0.0).then(|| (p, run / run.magnitude())))
     };
     // Every sample of `ts` moved onto both hosts, or `None` where one is not.
     let walk = |ts: &[f64]| -> OgeomResult<Option<Vec<(f64, Point)>>> {
@@ -224,37 +239,170 @@ pub(super) fn crease_continued(
             if m <= tol.confusion() {
                 return Ok(None);
             }
-            let Some(p) = onto_both(q, d / m)? else {
+            let Some((p, _)) = onto_both(q, d / m)? else {
                 return Ok(None);
             };
             out.push((t, p));
         }
         Ok(Some(out))
     };
-    let (Some(mut head), Some(tail)) = (walk(&before)?, walk(&after)?) else {
+    if let (Some(mut head), Some(tail)) = (walk(&before)?, walk(&after)?) {
+        head.reverse();
+        // The crease's own points, enough to pin each of its spans.
+        let inner = (crease.control_points().len() * 4).max(64);
+        let mut parameters = Vec::with_capacity(head.len() + inner + 1 + tail.len());
+        let mut points = Vec::with_capacity(parameters.capacity());
+        for (t, p) in head {
+            parameters.push(t);
+            points.push(p);
+        }
+        for i in 0..=inner {
+            #[allow(clippy::cast_precision_loss, reason = "a sample index")]
+            let t = (b - a).mul_add(i as f64 / inner as f64, a);
+            parameters.push(t);
+            points.push(crease.point_at(t, tol)?);
+        }
+        for (t, p) in tail {
+            parameters.push(t);
+            points.push(p);
+        }
+        let fitted = ogeom_geom::fit::fit_points_at(&parameters, &points, 3, tol.confusion(), tol)?;
+        // The samples of a continuation bent back on itself land out of
+        // step, and a curve through them all swings wide between them.
+        let mut steady = fitted.met;
+        for pair in parameters.windows(2) {
+            if steady && (pair[1] <= a || pair[0] >= b) {
+                let between = fitted.curve.point_at(pair[0].midpoint(pair[1]), tol)?;
+                steady = off_hosts(between)? <= radius * 1e-3;
+            }
+        }
+        if steady {
+            return Ok(fitted.curve);
+        }
+    }
+    // Bent away further than its samples find their way back from, or a
+    // crease no one fit runs smoothly on from: the hosts' meeting followed
+    // from the crease's own ends instead.
+    let (Some(head), Some(tail)) = (
+        followed(crease, &before, a, onto_both, tol)?,
+        followed(crease, &after, b, onto_both, tol)?,
+    ) else {
         return Ok(longer);
     };
+    Ok(run_on(crease, head, &tail, tol)?.unwrap_or(longer))
+}
+
+/// A point of a crease's continuation: its parameter, where it stands and
+/// the derivative there.
+type OnMeeting = (f64, Point, Vector);
+
+/// The hosts' meeting followed outward from the crease's end at `from`, to
+/// each of `ts` in turn at the crease's own speed there: a step along the
+/// meeting's direction where the last one landed, brought onto both hosts
+/// by `onto_both`. The first point listed is the crease's end as the crease
+/// has it. `None` where a step finds no meeting, the crease stands still at
+/// its end, or `ts` is empty.
+fn followed(
+    crease: &ogeom_geom::BSplineCurve,
+    ts: &[f64],
+    from: f64,
+    onto_both: impl Fn(Point, Vector) -> OgeomResult<Option<(Point, Vector)>>,
+    tol: Tolerances,
+) -> OgeomResult<Option<Vec<OnMeeting>>> {
+    // Halvings of the steps: each brings the cubics between the points some
+    // sixteen times nearer the meeting.
+    const HALVINGS: usize = 4;
+    let (end, d) = (crease.point_at(from, tol)?, crease.d1_at(from, tol)?);
+    let speed = d.magnitude();
+    let Some(&first) = ts.first().filter(|_| speed > tol.confusion()) else {
+        return Ok(None);
+    };
+    let outward = if first < from { -1.0 } else { 1.0 };
+    // A file may hold the crease off its hosts by the edge's tolerance.
+    let Some((mut at, mut heading)) = onto_both(end, d * (outward / speed))? else {
+        return Ok(None);
+    };
+    let mut last = from;
+    let mut out = vec![(from, end, d)];
+    for &t in ts {
+        let step = (t - last).abs() * speed;
+        let Some((p, run)) = onto_both(at + heading * step, heading)? else {
+            return Ok(None);
+        };
+        (at, heading, last) = (p, run, t);
+        out.push((t, p, run * (outward * speed)));
+    }
+    for _ in 0..HALVINGS {
+        // The first step leaves the crease where the crease ends, on its
+        // hosts or not, and is kept as long as it is.
+        let mut finer: Vec<OnMeeting> = out[..2].to_vec();
+        let mut off: f64 = 0.0;
+        for pair in out[1..].windows(2) {
+            let (middle, d) = halfway(pair[0], pair[1]);
+            let Some((p, run)) = onto_both(middle, d / d.magnitude())? else {
+                return Ok(None);
+            };
+            off = off.max(p.distance(middle));
+            finer.push((pair[0].0.midpoint(pair[1].0), p, run * speed));
+            finer.push(pair[1]);
+        }
+        if off <= tol.confusion() {
+            break;
+        }
+        out = finer;
+    }
+    Ok(Some(out))
+}
+
+/// The middle of the cubic between two points on their derivatives, and
+/// its derivative there.
+fn halfway(a: OnMeeting, b: OnMeeting) -> (Point, Vector) {
+    let span = b.0 - a.0;
+    (
+        a.1.midpoint(b.1) + (a.2 - b.2) * (span / 8.0),
+        (b.1 - a.1) * (1.5 / span) - (a.2 + b.2) * 0.25,
+    )
+}
+
+/// `crease` run on through `head` before its start and `tail` past its end,
+/// each listed outward from the crease's own end: the crease's spline
+/// between two cubic ones through the points, each leaving it along its
+/// tangent. `None` for a rational crease, which joins no polynomial piece.
+fn run_on(
+    crease: &ogeom_geom::BSplineCurve,
+    mut head: Vec<OnMeeting>,
+    tail: &[OnMeeting],
+    tol: Tolerances,
+) -> OgeomResult<Option<ogeom_geom::BSplineCurve>> {
+    if crease.is_rational() {
+        return Ok(None);
+    }
     head.reverse();
-    // The crease's own points, enough to pin each of its spans.
-    let inner = (crease.control_points().len() * 4).max(64);
-    let mut parameters = Vec::with_capacity(head.len() + inner + 1 + tail.len());
-    let mut points = Vec::with_capacity(parameters.capacity());
-    for (t, p) in head {
-        parameters.push(t);
-        points.push(p);
+    let mut pieces = vec![through(&head, tol)?, crease.clone(), through(tail, tol)?];
+    let degree = crease.degree().max(3);
+    for piece in &mut pieces {
+        while piece.degree() < degree {
+            *piece = piece.elevated(tol)?;
+        }
     }
-    for i in 0..=inner {
-        #[allow(clippy::cast_precision_loss, reason = "a sample index")]
-        let t = (b - a).mul_add(i as f64 / inner as f64, a);
-        parameters.push(t);
-        points.push(crease.point_at(t, tol)?);
+    Ok(Some(ogeom_algo::traced::joined(&pieces, tol)?.0))
+}
+
+/// The cubic spline through `points` at their parameters, on their
+/// derivatives.
+fn through(points: &[OnMeeting], tol: Tolerances) -> OgeomResult<ogeom_geom::BSplineCurve> {
+    let mut knots = vec![points[0].0; 4];
+    let mut control = vec![points[0].1];
+    for pair in points.windows(2) {
+        let third = (pair[1].0 - pair[0].0) / 3.0;
+        control.push(pair[0].1 + pair[0].2 * third);
+        control.push(pair[1].1 - pair[1].2 * third);
+        knots.extend([pair[1].0; 2]);
     }
-    for (t, p) in tail {
-        parameters.push(t);
-        points.push(p);
-    }
-    let fitted = ogeom_geom::fit::fit_points_at(&parameters, &points, 3, tol.confusion(), tol)?;
-    Ok(if fitted.met { fitted.curve } else { longer })
+    let (end, p, _) = points[points.len() - 1];
+    knots.extend([end; 2]);
+    control.push(p);
+    ogeom_geom::BSplineCurve::new(ogeom_math::KnotVector::new(knots, 3)?, control, tol)
 }
 
 /// Whether a guide's two ends stand apart: an arc, not a loop.

@@ -53,6 +53,7 @@ mod convex_contact_off_face;
 mod corner_history;
 mod corner_in_band;
 mod crease_off_axis;
+mod crossing_walls;
 mod curved_chamfer;
 mod dome_on_block;
 mod exact_limits;
